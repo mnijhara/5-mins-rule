@@ -28,7 +28,7 @@
 - **30-Day Mirror & Top 4 Habits Tracker:** Compare **Day 1 vs. Latest Take** (WPM & filler-word deltas) and commit to your **Top 4 Focus Habits** (*"Knowledge is power = WRONG. Applied knowledge is power = CORRECT."*).
 - **Audiobook Lab:** Generate AI-narrated reference passages or upload reference clips, record your own take, and get a side-by-side 5-pillar vocal comparison.
 - **Vocal Drills Deck:** Practice targeted micro-drills (*88 Keys*, *Reliving*, *Volume Dial*) with instant AI feedback.
-- **Local-First Privacy:** Recordings and session history are stored locally in your browser's IndexedDB (`storage.ts`).
+- **Local-First Privacy:** Recordings and session history are stored locally in your browser's IndexedDB (`storage.ts`). Nothing is uploaded until you request an AI audit, narration, comparison or drill evaluation — then that recording (or sampled video frames / passage text) is sent to this app's server and on to Google Gemini for analysis. See [Privacy](public/privacy.html) and [Terms](public/terms.html).
 
 ---
 
@@ -68,3 +68,8 @@
    npm run build
    npm start
    ```
+
+## Deployment Notes
+
+- `TRUST_PROXY`: number of reverse-proxy hops in front of the server (defaults to `1` in production, off in development). This makes the per-IP AI rate limit see the real client IP behind Cloud Run or a similar proxy; set `TRUST_PROXY=0` if the server is exposed directly.
+- AI endpoints are rate-limited per IP and reject unsupported media types and oversized passages/uploads.
