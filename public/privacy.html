@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Privacy — VoiceMirror, The 5-Minute Mirror</title>
+<meta name="description" content="How VoiceMirror handles your recordings: local-first in your browser, uploaded only when you request an AI audit." />
+<link rel="canonical" href="https://voicemirror.online/privacy.html" />
+<style>body{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;background:#0B0C0E;color:#E7E5E4;line-height:1.65;margin:0;padding:2.5rem 1.25rem}main{max-width:44rem;margin:0 auto}h1{font-size:1.9rem;line-height:1.2}h2{font-size:1.15rem;margin-top:2rem}a{color:#FACC15}.muted{color:#A8A29E;font-size:.9rem}</style>
+</head>
+<body>
+<main>
+<p><a href="/">← VoiceMirror</a></p>
+<h1>Privacy Policy</h1>
+<p class="muted">Last updated: 30 December 2026</p>
+
+<h2>The short version</h2>
+<p>VoiceMirror (The 5-Minute Mirror) is local-first. Your recordings, notes, checklists and session history are stored in your own browser (IndexedDB). They are not uploaded anywhere until you explicitly request an AI feature.</p>
+
+<h2>What is sent when you use AI features</h2>
+<p>When you request an AI transcript audit, body-language scan, audiobook narration or comparison, or drill evaluation, the relevant recording, sampled video frames, or passage text is sent to the VoiceMirror server and forwarded to Google Gemini for analysis. The result is returned to your browser and saved locally with your session.</p>
+<p>Do not submit recordings of other people without their consent, or material you do not have the right to share.</p>
+
+<h2>Accounts and tracking</h2>
+<p>VoiceMirror does not require an account. The server keeps short-lived, in-memory rate-limit counters keyed by IP address to prevent abuse of the AI endpoints; these are not used to build a profile of you. Standard server logs may record request metadata (such as timestamps and status codes) for reliability and security.</p>
+
+<h2>Your control</h2>
+<p>Because your sessions live in your browser, deleting a session in the archive — or clearing this site's browser data — removes your local recordings and history. Material already sent for an AI analysis is processed by Google under Google's terms for the Gemini API.</p>
+
+<h2>Camera and microphone</h2>
+<p>Camera and microphone access is requested only when you record, and your browser controls that permission. You can record audio-only or upload an existing file instead.</p>
+
+<h2>Changes and questions</h2>
+<p>If this policy changes, the updated version will be posted on this page with a new date. Questions can be raised via the project's GitHub repository (mnijhara/5-mins-rule).</p>
+</main>
+</body>
+</html>

@@ -450,7 +450,12 @@ export default function App() {
           </>
         )}
       </Suspense>
-      </main><footer className={`border-t py-6 text-center text-xs ${view === 'landing' ? 'border-stone-200 text-stone-500' : 'border-[#22262F] text-[#9CA3AF]'}`}>VoiceMirror · The 5-Minute Mirror · Recordings stay in your browser until you request an AI audit</footer>
+      </main><footer className={`border-t py-6 text-center text-xs ${view === 'landing' ? 'border-stone-200 text-stone-500' : 'border-[#22262F] text-[#9CA3AF]'}`}>VoiceMirror · The 5-Minute Mirror · Recordings stay in your browser until you request an AI audit
+        <span aria-hidden="true"> · </span>
+        <a href="/privacy.html" className="underline underline-offset-2 hover:opacity-80">Privacy</a>
+        <span aria-hidden="true"> · </span>
+        <a href="/terms.html" className="underline underline-offset-2 hover:opacity-80">Terms</a>
+      </footer>
     </div>
   );
 }

@@ -12,6 +12,33 @@ const __dirname = path.dirname(__filename);
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
 
+app.disable('x-powered-by');
+// Behind a single reverse proxy (e.g. Cloud Run) req.ip is the proxy address
+// unless trust proxy is set, which would make every visitor share one AI
+// rate-limit bucket. Set TRUST_PROXY=0 when running without a proxy, or to
+// the number of proxy hops in front of the server.
+const trustProxyEnv = process.env.TRUST_PROXY;
+app.set(
+  'trust proxy',
+  trustProxyEnv === undefined
+    ? process.env.NODE_ENV === 'production'
+      ? 1
+      : false
+    : trustProxyEnv === 'true'
+      ? true
+      : Number(trustProxyEnv) || false
+);
+
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  if (process.env.NODE_ENV === 'production') {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  next();
+});
+
 const aiRateBuckets = new Map<string, { count: number; resetAt: number }>();
 const AI_WINDOW_MS = 15 * 60 * 1000;
 const AI_MAX_REQUESTS = 25;
@@ -19,6 +46,12 @@ const AI_MAX_REQUESTS = 25;
 function aiRateLimiter(req: express.Request, res: express.Response, next: express.NextFunction) {
   const ip = req.ip || req.socket.remoteAddress || 'unknown';
   const now = Date.now();
+  // Prune expired buckets so the map cannot grow without bound.
+  if (aiRateBuckets.size > 5000) {
+    for (const [key, bucket] of aiRateBuckets) {
+      if (now > bucket.resetAt) aiRateBuckets.delete(key);
+    }
+  }
   const entry = aiRateBuckets.get(ip);
 
   if (!entry || now > entry.resetAt) {
@@ -27,6 +60,7 @@ function aiRateLimiter(req: express.Request, res: express.Response, next: expres
   }
 
   if (entry.count >= AI_MAX_REQUESTS) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil((entry.resetAt - now) / 1000))));
     return res.status(429).json({
       error: 'Too many AI analysis requests. Please wait a few minutes before trying again.',
     });
@@ -152,6 +186,46 @@ function normalizeMimeType(rawContentType: string | undefined): string {
   return base;
 }
 
+const ALLOWED_MEDIA_MIME_TYPES = new Set([
+  'audio/webm', 'audio/mp4', 'audio/mpeg', 'audio/wav', 'audio/x-wav',
+  'audio/ogg', 'audio/m4a', 'audio/x-m4a', 'audio/aac', 'audio/flac',
+  'audio/3gpp', 'video/webm', 'video/mp4', 'video/quicktime',
+  'video/x-m4v', 'video/mpeg', 'video/ogg', 'video/x-matroska', 'video/3gpp',
+]);
+
+function isAllowedMediaMimeType(mimeType: string): boolean {
+  return ALLOWED_MEDIA_MIME_TYPES.has(mimeType);
+}
+
+// Clamp client-supplied durations so prompts and WPM maths stay sane.
+function clampDurationSeconds(value: unknown, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.min(3600, Math.max(1, Math.round(parsed)));
+}
+
+// Log upstream detail server-side; never leak provider error text (quota,
+// project or key details) to clients.
+function sendAiError(res: express.Response, err: unknown, logLabel: string) {
+  const { status, message } = extractGeminiError(err);
+  console.error(logLabel, status, message);
+  if (status === 429) {
+    res.status(429).json({
+      error: 'AI coaching is busy right now. Please wait a minute and try again.',
+    });
+    return;
+  }
+  if (status === 400 || status === 413 || status === 415) {
+    res.status(400).json({
+      error: 'That recording could not be processed. Try a shorter take in a common audio or video format.',
+    });
+    return;
+  }
+  res.status(502).json({
+    error: 'AI coaching is temporarily unavailable. Please try again in a few minutes.',
+  });
+}
+
 app.post(
   '/api/analyze-speech',
   aiRateLimiter,
@@ -166,7 +240,13 @@ app.post(
       }
 
       const mimeType = normalizeMimeType(req.headers['content-type']);
-      const durationSeconds = Math.max(1, Number(req.query.durationSeconds) || 60);
+      if (!isAllowedMediaMimeType(mimeType)) {
+        res.status(415).json({
+          error: 'Unsupported media type. Upload an audio or video recording (WebM, MP4, MOV, MP3, WAV, M4A or OGG).',
+        });
+        return;
+      }
+      const durationSeconds = clampDurationSeconds(req.query.durationSeconds, 60);
       const base64Data = mediaBuffer.toString('base64');
       const ai = getAiClient();
       const aiBeta = getAiClient('v1beta');
@@ -357,9 +437,7 @@ Analyze this ${Math.round(durationSeconds)}-second unscripted speaking take from
         ...parsed,
       });
     } catch (err: unknown) {
-      const { status, message } = extractGeminiError(err);
-      console.error('Speech analysis error:', status, message);
-      res.status(status).json({ error: message });
+      sendAiError(res, err, 'Speech analysis error:');
     }
   }
 );
@@ -382,11 +460,17 @@ app.post(
         res.status(400).json({ error: 'Passage text is required for audiobook narration.' });
         return;
       }
+      if (cleanedText.length > 6000) {
+        res.status(413).json({
+          error: 'Passage is too long for one narration. Keep it under 6,000 characters.',
+        });
+        return;
+      }
 
       const allowedVoices = ['Puck', 'Charon', 'Kore', 'Fenrir', 'Zephyr'];
       const safeVoice = allowedVoices.includes(voiceName || '') ? voiceName! : 'Charon';
       const safeStyle =
-        (styleDescription || '').trim() ||
+        (styleDescription || '').trim().slice(0, 300) ||
         'Warm, expressive, professional audiobook narrator with deliberate pauses, melodic pitch variety, and grounded downward sentence endings';
 
       const aiBeta = getAiClient('v1beta');
@@ -463,9 +547,7 @@ app.post(
         mimeType: 'audio/wav',
       });
     } catch (err: unknown) {
-      const { status, message } = extractGeminiError(err);
-      console.error('Audiobook narration error:', status, message);
-      res.status(status).json({ error: message });
+      sendAiError(res, err, 'Audiobook narration error:');
     }
   }
 );
@@ -495,6 +577,10 @@ app.post(
         refDurationSeconds?: number;
       };
 
+      if ((passageText || '').length > 20000) {
+        res.status(413).json({ error: 'Passage text is too long. Keep it under 20,000 characters.' });
+        return;
+      }
       if (!userAudioBase64 || !refAudioBase64) {
         res.status(400).json({
           error: 'Both your recorded reading and the audiobook reference track are required.',
@@ -513,8 +599,8 @@ app.post(
       const prompt = `You are a vocal communication coach trained in Vinh Giang's "Before We Forget: How to Connect" and "88-Key Piano" vocal methodology.
 
 You have been given TWO audio recordings of the same book passage:
-- Audio 1 (first inline audio): The USER reading the passage aloud (approx. ${Math.round(userDurationSeconds || 30)}s).
-- Audio 2 (second inline audio): The PROFESSIONAL AUDIOBOOK REFERENCE narration (approx. ${Math.round(refDurationSeconds || 30)}s).
+- Audio 1 (first inline audio): The USER reading the passage aloud (approx. ${clampDurationSeconds(userDurationSeconds, 30)}s).
+- Audio 2 (second inline audio): The PROFESSIONAL AUDIOBOOK REFERENCE narration (approx. ${clampDurationSeconds(refDurationSeconds, 30)}s).
 
 Passage text (${wordCount} words):
 """
@@ -601,9 +687,7 @@ Compare Audio 1 (User) directly against Audio 2 (Audiobook Reference) across Vin
         ...parsed,
       });
     } catch (err: unknown) {
-      const { status, message } = extractGeminiError(err);
-      console.error('Audiobook comparison error:', status, message);
-      res.status(status).json({ error: message });
+      sendAiError(res, err, 'Audiobook comparison error:');
     }
   }
 );
@@ -664,8 +748,8 @@ app.post(
 
       const prompt = `You are Vinh Giang's vocal coaching assistant evaluating a short targeted speaking drill.
 Drill Focus: ${drillType || 'vocal-drill'}
-Prompt / Sentence: "${(promptText || '').trim()}"
-Measured Target Acoustics: Duration ${Math.round(durationSeconds || 10)}s, Pitch Span ${pitchRangeSemitones ?? 0} semitones, Pauses (>=0.35s) ${pauseCount ?? 0}.
+Prompt / Sentence: "${(promptText || '').trim().slice(0, 2000)}"
+Measured Target Acoustics: Duration ${clampDurationSeconds(durationSeconds, 10)}s, Pitch Span ${pitchRangeSemitones ?? 0} semitones, Pauses (>=0.35s) ${pauseCount ?? 0}.
 
 Rubric: ${rubric}
 
@@ -720,9 +804,7 @@ Listen closely to the audio${hasBaseline ? ' pair' : ''} and return concise, hon
         ...parsed,
       });
     } catch (err: unknown) {
-      const { status, message } = extractGeminiError(err);
-      console.error('Drill evaluation error:', status, message);
-      res.status(status).json({ error: message });
+      sendAiError(res, err, 'Drill evaluation error:');
     }
   }
 );
@@ -744,10 +826,14 @@ app.post(
         return;
       }
 
+      if (frames.some((frame) => typeof frame !== 'string' || frame.length > 2500000)) {
+        res.status(413).json({ error: 'A video frame was too large to analyze.' });
+        return;
+      }
       const ai = getAiClient();
       const selectedFrames = frames.slice(0, 6);
 
-      const prompt = `You are Vinh Giang's communication and body-language coach analyzing ${selectedFrames.length} sampled video frames from a ${Math.round(durationSeconds || 15)}-second speaking take.
+      const prompt = `You are Vinh Giang's communication and body-language coach analyzing ${selectedFrames.length} sampled video frames from a ${clampDurationSeconds(durationSeconds, 15)}-second speaking take.
 Evaluate the speaker's visual delivery across four dimensions and provide one top actionable cue:
 - handGestures: Are hands visible, open, purposeful, and illustrative rather than hidden, fidgeting, or repetitive?
 - facialCongruence: Does facial expression match and amplify the emotional tone of a confident speaker?
@@ -790,9 +876,7 @@ Evaluate the speaker's visual delivery across four dimensions and provide one to
       const parsed = JSON.parse((response.text ?? '{}').trim());
       res.json(parsed);
     } catch (err: unknown) {
-      const { status, message } = extractGeminiError(err);
-      console.error('Visual analysis error:', status, message);
-      res.status(status).json({ error: message });
+      sendAiError(res, err, 'Visual analysis error:');
     }
   }
 );
@@ -800,6 +884,31 @@ Evaluate the speaker's visual delivery across four dimensions and provide one to
 app.get('/api/health', (_req, res) => {
   res.json({ status: 'ok', uptime: Math.round(process.uptime()) });
 });
+
+// Unknown API routes get JSON 404s, not the SPA shell.
+app.use('/api', (_req, res) => {
+  res.status(404).json({ error: 'Not found.' });
+});
+
+// Body-parser failures (malformed JSON, oversized uploads) as JSON, not HTML.
+app.use(
+  (err: Error & { type?: string; status?: number }, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (res.headersSent) {
+      next(err);
+      return;
+    }
+    if (err.type === 'entity.too.large' || err.status === 413) {
+      res.status(413).json({ error: 'That upload is too large. Try a shorter recording.' });
+      return;
+    }
+    if (err instanceof SyntaxError || err.status === 400) {
+      res.status(400).json({ error: 'Invalid request body.' });
+      return;
+    }
+    console.error('Unhandled server error:', err);
+    res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
+);
 
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
