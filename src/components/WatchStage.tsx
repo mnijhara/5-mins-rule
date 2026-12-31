@@ -12,6 +12,8 @@ import {
   Loader2,
 } from 'lucide-react';
 import { formatClock } from '../lib/format';
+import { postJson, expectFields } from '../lib/apiClient';
+import { clampSeekTime, safePlay } from '../lib/playback';
 import type { MirrorSession, ObservationNote, VisualAudit, WatchChecklist } from '../types/mirror';
 
 interface WatchStageProps {
@@ -69,6 +71,7 @@ export function WatchStage({
   const [isScanningVisual, setIsScanningVisual] = useState(false);
   const [visualError, setVisualError] = useState<string | null>(null);
   const [cueSaved, setCueSaved] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   useEffect(() => {
     setVisualAudit(session.visualAudit ?? null);
@@ -126,19 +129,29 @@ export function WatchStage({
         frames.push(canvas.toDataURL('image/jpeg', 0.75));
       }
 
-      const res = await fetch('/api/analyze-visual', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          frames,
-          durationSeconds: Math.round(targetDuration),
-        }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data?.error || 'Failed to analyze visual frames.');
-      }
+      const data = expectFields<Omit<VisualAudit, 'generatedAt'>>(
+        await postJson(
+          '/api/analyze-visual',
+          {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              frames,
+              durationSeconds: Math.round(targetDuration),
+            }),
+          },
+          { fallbackMessage: 'Failed to analyze visual frames.' }
+        ),
+        {
+          strings: [
+            'handGestures',
+            'facialCongruence',
+            'postureAndStance',
+            'eyeLineStability',
+            'topVisualCue',
+          ],
+        },
+        'Failed to analyze visual frames.'
+      );
       const savedAudit: VisualAudit = {
         generatedAt: Date.now(),
         handGestures: data.handGestures,
@@ -188,38 +201,51 @@ export function WatchStage({
         videoEl.volume = 0;
       }
     };
+    const onPlay = () => {
+      setIsPlaying(true);
+      setPlaybackError(null);
+    };
+    const onPause = () => setIsPlaying(false);
     const onEnded = () => setIsPlaying(false);
+    const onError = () =>
+      setPlaybackError(
+        'This recording could not be loaded for playback. It may be in a format this browser cannot decode.'
+      );
 
     videoEl.addEventListener('timeupdate', onTimeUpdate);
     videoEl.addEventListener('loadedmetadata', onLoadedMeta);
     videoEl.addEventListener('volumechange', onEnforceMute);
+    videoEl.addEventListener('play', onPlay);
+    videoEl.addEventListener('pause', onPause);
     videoEl.addEventListener('ended', onEnded);
+    videoEl.addEventListener('error', onError);
 
     return () => {
       videoEl.removeEventListener('timeupdate', onTimeUpdate);
       videoEl.removeEventListener('loadedmetadata', onLoadedMeta);
       videoEl.removeEventListener('volumechange', onEnforceMute);
+      videoEl.removeEventListener('play', onPlay);
+      videoEl.removeEventListener('pause', onPause);
       videoEl.removeEventListener('ended', onEnded);
+      videoEl.removeEventListener('error', onError);
     };
   }, [videoUrl, playbackRate]);
 
   const togglePlay = async () => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
-    if (isPlaying) {
+    if (!videoEl.paused) {
       videoEl.pause();
-      setIsPlaying(false);
     } else {
       videoEl.muted = true;
-      await videoEl.play();
-      setIsPlaying(true);
+      setPlaybackError(await safePlay(videoEl));
     }
   };
 
   const seekTo = (seconds: number) => {
     const videoEl = videoRef.current;
     if (!videoEl) return;
-    videoEl.currentTime = Math.max(0, Math.min(duration || session.durationSeconds, seconds));
+    videoEl.currentTime = clampSeekTime(seconds, duration || session.durationSeconds);
     setCurrentTime(videoEl.currentTime);
   };
 
@@ -280,6 +306,11 @@ export function WatchStage({
                 />
               </div>
 
+              {playbackError && (
+                <div role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                  {playbackError}
+                </div>
+              )}
               <div className="mt-5 space-y-4">
                 <input
                   type="range"

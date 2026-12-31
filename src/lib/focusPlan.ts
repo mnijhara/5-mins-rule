@@ -1,10 +1,6 @@
-export interface FocusHabit {
-  id: string;
-  label: string;
-  channel: 'vocal' | 'visual' | 'verbal';
-  repsCompleted: number;
-  createdAt: number;
-}
+import { sanitizeFocusHabits, type FocusHabit } from './localData';
+
+export type { FocusHabit };
 
 export interface HabitPreset {
   label: string;
@@ -46,7 +42,8 @@ export function loadFocusHabits(): FocusHabit[] {
     const raw = window.localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed.slice(0, 4) : [];
+    // Persisted data is untrusted: malformed entries must not crash render.
+    return sanitizeFocusHabits(parsed);
   } catch {
     return [];
   }
@@ -55,7 +52,7 @@ export function loadFocusHabits(): FocusHabit[] {
 export function saveFocusHabits(habits: FocusHabit[]): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(habits.slice(0, 4)));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizeFocusHabits(habits)));
   } catch {
     // Ignore storage quota errors
   }

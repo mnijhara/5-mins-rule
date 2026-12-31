@@ -17,6 +17,8 @@ import {
 import { formatClock, formatSessionDate } from '../lib/format';
 import { analyzeAudioAcoustics, type AcousticMetrics } from '../lib/audioAnalysis';
 import { VocalDrillsDeck } from './VocalDrillsDeck';
+import { postJson, expectFields } from '../lib/apiClient';
+import { compareTrackSizeError, validateAudiobookUpload } from '../lib/uploadGuard';
 import {
   deleteAudiobookSession,
   getAllAudiobookSessions,
@@ -116,33 +118,45 @@ async function detectAudioDuration(blob: Blob): Promise<number> {
     const url = URL.createObjectURL(blob);
     const audio = new Audio();
     audio.preload = 'metadata';
+    // A corrupt or unsupported file may fire neither event; without a
+    // deadline the upload would hang silently forever.
+    const timer = window.setTimeout(() => finish(null), 10_000);
+    const finish = (value: number | null) => {
+      window.clearTimeout(timer);
+      URL.revokeObjectURL(url);
+      resolve(value);
+    };
     audio.onloadedmetadata = () => {
-      const d = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration) : null;
-      URL.revokeObjectURL(url);
-      resolve(d);
+      finish(
+        Number.isFinite(audio.duration) && audio.duration > 0
+          ? Math.round(audio.duration)
+          : null
+      );
     };
-    audio.onerror = () => {
-      URL.revokeObjectURL(url);
-      resolve(null);
-    };
+    audio.onerror = () => finish(null);
     audio.src = url;
   });
   if (metaDuration !== null) return Math.max(1, metaDuration);
 
+  let ctx: AudioContext | null = null;
   try {
     const buf = await blob.arrayBuffer();
-    const ctx = new AudioContext();
+    ctx = new AudioContext();
     const decoded = await ctx.decodeAudioData(buf);
-    await ctx.close();
     return Math.max(1, Math.round(decoded.duration));
   } catch {
     return 15;
+  } finally {
+    // Browsers cap live AudioContexts; leaking one per undecodable file
+    // eventually breaks recording and acoustic analysis for the session.
+    if (ctx) await ctx.close().catch(() => {});
   }
 }
 
 export function AudiobookLab() {
   const [sessions, setSessions] = useState<AudiobookSession[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   const [selectedSampleId, setSelectedSampleId] = useState<string>(SAMPLE_PASSAGES[0].id);
   const [title, setTitle] = useState<string>(SAMPLE_PASSAGES[0].title);
@@ -456,36 +470,54 @@ export function AudiobookLab() {
 
   const handleUserClipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    // Reset up front so re-selecting the same file after an error still
+    // fires a change event.
+    if (userUploadInputRef.current) userUploadInputRef.current.value = '';
     if (!file) return;
+    const validation = validateAudiobookUpload(file, 'user');
+    if (!validation.ok) {
+      setError(validation.error);
+      return;
+    }
     setError(null);
-    const dur = await detectAudioDuration(file);
-    setUserBlob(file);
+    // Carry the resolved type so compare sends an honest MIME type even
+    // when the browser reported none for the file.
+    const blob =
+      file.type === validation.mimeType ? file : new Blob([file], { type: validation.mimeType });
+    const dur = await detectAudioDuration(blob);
+    setUserBlob(blob);
     setUserDuration(dur);
     setComparison(undefined);
     await persistCurrentState({
-      nextUserBlob: file,
+      nextUserBlob: blob,
       nextUserDuration: dur,
       nextComparison: undefined,
     });
-    if (userUploadInputRef.current) userUploadInputRef.current.value = '';
   };
 
   const handleRefClipUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    if (refUploadInputRef.current) refUploadInputRef.current.value = '';
     if (!file) return;
+    const validation = validateAudiobookUpload(file, 'ref');
+    if (!validation.ok) {
+      setError(validation.error);
+      return;
+    }
     setError(null);
-    const dur = await detectAudioDuration(file);
-    setRefBlob(file);
+    const blob =
+      file.type === validation.mimeType ? file : new Blob([file], { type: validation.mimeType });
+    const dur = await detectAudioDuration(blob);
+    setRefBlob(blob);
     setRefDuration(dur);
     setRefSource('uploaded-clip');
     setComparison(undefined);
     await persistCurrentState({
-      nextRefBlob: file,
+      nextRefBlob: blob,
       nextRefDuration: dur,
       nextRefSource: 'uploaded-clip',
       nextComparison: undefined,
     });
-    if (refUploadInputRef.current) refUploadInputRef.current.value = '';
   };
 
   const handleGenerateAudiobookNarration = async () => {
@@ -499,18 +531,24 @@ export function AudiobookLab() {
     const styleObj = NARRATOR_STYLES.find((s) => s.id === styleId) || NARRATOR_STYLES[0];
 
     try {
-      const response = await fetch('/api/narrate-passage', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          passageText: passageText.trim(),
-          voiceName,
-          styleDescription: styleObj.prompt,
-        }),
-      });
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || `Narration failed (${response.status})`);
+      const payload = expectFields<{ audioBase64: string; mimeType?: string }>(
+        await postJson(
+          '/api/narrate-passage',
+          {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              passageText: passageText.trim(),
+              voiceName,
+              styleDescription: styleObj.prompt,
+            }),
+          },
+          { fallbackMessage: 'Narration failed.' }
+        ),
+        { strings: ['audioBase64'] },
+        'Narration failed.'
+      );
+      if (!payload.audioBase64) {
+        throw new Error('Narration failed. No audio was returned — please try again.');
       }
 
       const wavBlob = base64ToBlob(payload.audioBase64, payload.mimeType || 'audio/wav');
@@ -541,6 +579,16 @@ export function AudiobookLab() {
       return;
     }
 
+    // Fail fast on tracks the server would 413, before base64-encoding
+    // both of them and spending a rate-limit slot.
+    const sizeError =
+      compareTrackSizeError(userBlob.size, 'Your reading') ||
+      compareTrackSizeError(refBlob.size, 'The reference track');
+    if (sizeError) {
+      setError(sizeError);
+      return;
+    }
+
     setIsComparing(true);
     setError(null);
 
@@ -550,26 +598,30 @@ export function AudiobookLab() {
         blobToBase64(refBlob),
       ]);
 
-      const response = await fetch('/api/compare-audiobook', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          passageText,
-          userAudioBase64: userBase64,
-          userMimeType: userBlob.type || 'audio/webm',
-          refAudioBase64: refBase64,
-          refMimeType: refBlob.type || 'audio/wav',
-          userDurationSeconds: userDuration,
-          refDurationSeconds: refDuration,
-        }),
-      });
-
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || `Comparison failed (${response.status})`);
-      }
-
-      const nextComparison = payload as AudiobookComparison;
+      const nextComparison = expectFields<AudiobookComparison>(
+        await postJson(
+          '/api/compare-audiobook',
+          {
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              passageText,
+              userAudioBase64: userBase64,
+              userMimeType: userBlob.type || 'audio/webm',
+              refAudioBase64: refBase64,
+              refMimeType: refBlob.type || 'audio/wav',
+              userDurationSeconds: userDuration,
+              refDurationSeconds: refDuration,
+            }),
+          },
+          { fallbackMessage: 'Comparison failed.' }
+        ),
+        {
+          strings: ['overallTakeaway'],
+          arrays: ['dimensions', 'standoutMoments', 'imitationDrills'],
+          numbers: ['userWpm', 'audiobookWpm'],
+        },
+        'Comparison failed.'
+      );
       setComparison(nextComparison);
       await persistCurrentState({ nextComparison });
     } catch (err) {
@@ -658,10 +710,16 @@ export function AudiobookLab() {
   };
 
   const handleDeleteSaved = async (id: string) => {
-    await deleteAudiobookSession(id);
-    setSessions((prev) => prev.filter((s) => s.id !== id));
-    if (activeId === id) {
-      handleStartNewPassage();
+    try {
+      await deleteAudiobookSession(id);
+      setSessions((prev) => prev.filter((s) => s.id !== id));
+      if (activeId === id) {
+        handleStartNewPassage();
+      }
+    } catch {
+      setError('That saved read could not be deleted on this device. Nothing was removed — please try again.');
+    } finally {
+      setPendingDeleteId(null);
     }
   };
 
@@ -751,14 +809,33 @@ export function AudiobookLab() {
               >
                 {s.title} · {formatSessionDate(s.createdAt).split(',')[0]}
               </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteSaved(s.id)}
-                aria-label={`Delete ${s.title}`}
-                className="text-[#6B7280] hover:text-red-400 cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
+              {pendingDeleteId === s.id ? (
+                <span className="flex items-center gap-1" role="group" aria-label={`Confirm deleting ${s.title}`}>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSaved(s.id)}
+                    className="px-1.5 py-0.5 rounded bg-red-500/15 border border-red-500/40 text-red-300 cursor-pointer"
+                  >
+                    Delete?
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteId(null)}
+                    className="px-1.5 py-0.5 rounded border border-[#2E3440] text-[#9CA3AF] hover:text-[#F5F5F4] cursor-pointer"
+                  >
+                    Keep
+                  </button>
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setPendingDeleteId(s.id)}
+                  aria-label={`Delete ${s.title}`}
+                  className="text-[#6B7280] hover:text-red-400 cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              )}
             </div>
           ))}
         </div>

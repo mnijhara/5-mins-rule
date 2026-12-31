@@ -3,6 +3,7 @@ import { Mic, Square, Play, Pause, Loader2, AlertCircle, RotateCcw } from 'lucid
 import { formatClock } from '../lib/format';
 import { analyzeAudioAcoustics, type AcousticMetrics } from '../lib/audioAnalysis';
 import type { DrillEvaluation } from '../types/mirror';
+import { postJson, expectFields } from '../lib/apiClient';
 
 type DrillId = '88-keys' | 'reliving' | 'volume-dial';
 
@@ -316,27 +317,32 @@ export function VocalDrillsDeck() {
         hasBoth88Takes && takeABlob ? blobToBase64(takeABlob) : Promise.resolve(undefined),
       ]);
 
-      const res = await fetch('/api/evaluate-drill', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          drillType: selectedDrillId,
-          promptText: customPrompt,
-          userAudioBase64: base64,
-          userMimeType: targetBlob.type || 'audio/webm',
-          baselineAudioBase64: baselineBase64,
-          baselineMimeType: hasBoth88Takes && takeABlob ? takeABlob.type || 'audio/webm' : undefined,
-          baselinePitchRangeSemitones: hasBoth88Takes ? takeAMetrics?.pitchRangeSemitones : undefined,
-          durationSeconds: targetDur,
-          pitchRangeSemitones: targetMetrics?.pitchRangeSemitones ?? 0,
-          pauseCount: targetMetrics?.pauseCount ?? 0,
-        }),
-      });
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload?.error || `Evaluation failed (${res.status})`);
-      }
-      setEvaluation(payload as DrillEvaluation);
+      const payload = await postJson<DrillEvaluation>(
+        '/api/evaluate-drill',
+        {
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            drillType: selectedDrillId,
+            promptText: customPrompt,
+            userAudioBase64: base64,
+            userMimeType: targetBlob.type || 'audio/webm',
+            baselineAudioBase64: baselineBase64,
+            baselineMimeType: hasBoth88Takes && takeABlob ? takeABlob.type || 'audio/webm' : undefined,
+            baselinePitchRangeSemitones: hasBoth88Takes ? takeAMetrics?.pitchRangeSemitones : undefined,
+            durationSeconds: targetDur,
+            pitchRangeSemitones: targetMetrics?.pitchRangeSemitones ?? 0,
+            pauseCount: targetMetrics?.pauseCount ?? 0,
+          }),
+        },
+        { fallbackMessage: 'Evaluation failed.' }
+      );
+      setEvaluation(
+        expectFields<DrillEvaluation>(
+          payload,
+          { strings: ['whatWorked', 'missedOpportunity', 'nextRepCue'] },
+          'Evaluation failed.'
+        )
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to evaluate drill.');
     } finally {

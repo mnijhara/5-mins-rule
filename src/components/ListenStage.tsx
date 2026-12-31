@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Play, Pause, RotateCcw, Volume2, Plus, Trash2, ArrowRight, Check } from 'lucide-react';
 import { formatClock } from '../lib/format';
 import { analyzeAudioAcoustics, type AcousticMetrics } from '../lib/audioAnalysis';
+import { clampSeekTime, safePlay } from '../lib/playback';
 import type { ListenChecklist, MirrorSession, ObservationNote } from '../types/mirror';
 
 interface ListenStageProps {
@@ -62,6 +63,7 @@ export function ListenStage({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const sourceConnectedRef = useRef(false);
+  const analyserRef = useRef<AnalyserNode | null>(null);
   const animRef = useRef<number | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(false);
@@ -72,6 +74,7 @@ export function ListenStage({
   const [faceDownMode, setFaceDownMode] = useState(false);
   const [noteText, setNoteText] = useState('');
   const [acoustics, setAcoustics] = useState<AcousticMetrics | null>(null);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const listenNotes = session.notes.filter((n) => n.step === 3);
 
@@ -106,22 +109,45 @@ export function ListenStage({
         setDuration(audioEl.duration);
       }
     };
+    // Sync from the element itself: playback can pause outside the
+    // button (headset/OS controls, interruption), and local state alone
+    // would leave the label stuck on Pause.
+    const onPlay = () => {
+      setIsPlaying(true);
+      setPlaybackError(null);
+    };
+    const onPause = () => {
+      setIsPlaying(false);
+      if (animRef.current !== null) cancelAnimationFrame(animRef.current);
+      animRef.current = null;
+    };
     const onEnded = () => setIsPlaying(false);
+    const onError = () =>
+      setPlaybackError(
+        'This recording could not be loaded for playback. It may be in a format this browser cannot decode.'
+      );
 
     audioEl.addEventListener('timeupdate', onTimeUpdate);
     audioEl.addEventListener('loadedmetadata', onLoadedMeta);
+    audioEl.addEventListener('play', onPlay);
+    audioEl.addEventListener('pause', onPause);
     audioEl.addEventListener('ended', onEnded);
+    audioEl.addEventListener('error', onError);
 
     return () => {
       audioEl.removeEventListener('timeupdate', onTimeUpdate);
       audioEl.removeEventListener('loadedmetadata', onLoadedMeta);
+      audioEl.removeEventListener('play', onPlay);
+      audioEl.removeEventListener('pause', onPause);
       audioEl.removeEventListener('ended', onEnded);
+      audioEl.removeEventListener('error', onError);
       if (animRef.current !== null) cancelAnimationFrame(animRef.current);
-      if (audioCtxRef.current) {
-        audioCtxRef.current.close().catch(() => {});
-        audioCtxRef.current = null;
-      }
-      sourceConnectedRef.current = false;
+      animRef.current = null;
+      // Deliberately do NOT close the AudioContext or reset
+      // sourceConnectedRef here: createMediaElementSource reroutes this
+      // element through the context permanently (a second call throws),
+      // so closing it on a source change would silence later takes.
+      // The context is released with the page.
     };
   }, [audioUrl]);
 
@@ -139,54 +165,59 @@ export function ListenStage({
         src.connect(analyser);
         analyser.connect(ctx.destination);
         audioCtxRef.current = ctx;
+        analyserRef.current = analyser;
         sourceConnectedRef.current = true;
-
-        const data = new Uint8Array(analyser.frequencyBinCount);
-        const draw = () => {
-          const c2d = canvas.getContext('2d');
-          if (!c2d) return;
-          analyser.getByteFrequencyData(data);
-          c2d.clearRect(0, 0, canvas.width, canvas.height);
-
-          const barCount = data.length;
-          const barWidth = canvas.width / barCount;
-          for (let i = 0; i < barCount; i++) {
-            const val = data[i] / 255;
-            const barHeight = Math.max(4, val * (canvas.height - 16));
-            const x = i * barWidth + 2;
-            const y = (canvas.height - barHeight) / 2;
-            c2d.fillStyle = val > 0.62 ? '#FACC15' : '#9CA3AF';
-            c2d.fillRect(x, y, Math.max(2, barWidth - 4), barHeight);
-          }
-          animRef.current = requestAnimationFrame(draw);
-        };
-        draw();
       } catch {
         // Fallback if Web Audio source attachment is restricted
+        return;
       }
-    } else if (audioCtxRef.current?.state === 'suspended') {
+    }
+    if (audioCtxRef.current?.state === 'suspended') {
       audioCtxRef.current.resume().catch(() => {});
     }
+    const analyser = analyserRef.current;
+    if (!analyser || animRef.current !== null) return;
+    const data = new Uint8Array(analyser.frequencyBinCount);
+    const draw = () => {
+      const c2d = canvas.getContext('2d');
+      if (!c2d || audioEl.paused) {
+        animRef.current = null;
+        return;
+      }
+      analyser.getByteFrequencyData(data);
+      c2d.clearRect(0, 0, canvas.width, canvas.height);
+      const barCount = data.length;
+      const barWidth = canvas.width / barCount;
+      for (let i = 0; i < barCount; i++) {
+        const val = data[i] / 255;
+        const barHeight = Math.max(4, val * (canvas.height - 16));
+        const x = i * barWidth + 2;
+        const y = (canvas.height - barHeight) / 2;
+        c2d.fillStyle = val > 0.62 ? '#FACC15' : '#9CA3AF';
+        c2d.fillRect(x, y, Math.max(2, barWidth - 4), barHeight);
+      }
+      animRef.current = requestAnimationFrame(draw);
+    };
+    draw();
   };
 
   const togglePlay = async () => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    if (isPlaying) {
+    if (!audioEl.paused) {
       audioEl.pause();
-      setIsPlaying(false);
     } else {
       audioEl.playbackRate = playbackRate;
-      startVisualizer();
-      await audioEl.play();
-      setIsPlaying(true);
+      const playError = await safePlay(audioEl);
+      setPlaybackError(playError);
+      if (!playError) startVisualizer();
     }
   };
 
   const seekTo = (seconds: number) => {
     const audioEl = audioRef.current;
     if (!audioEl) return;
-    audioEl.currentTime = Math.max(0, Math.min(duration || session.durationSeconds, seconds));
+    audioEl.currentTime = clampSeekTime(seconds, duration || session.durationSeconds);
     setCurrentTime(audioEl.currentTime);
   };
 
@@ -233,6 +264,11 @@ export function ListenStage({
             {isPlaying ? <Pause className="w-6 h-6" /> : <Play className="w-6 h-6" />}
             <span>{isPlaying ? 'Pause' : 'Play'}</span>
           </button>
+          {playbackError && (
+            <div role="alert" className="max-w-md rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-center text-xs text-red-200">
+              {playbackError}
+            </div>
+          )}
           <button
             type="button"
             onClick={() =>
@@ -328,7 +364,12 @@ export function ListenStage({
             <audio ref={audioRef} src={audioUrl} preload="metadata" className="hidden" />
           )}
 
-          {/* Scrubber & Transport */}
+          {playbackError && (
+              <div role="alert" className="mt-3 rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                {playbackError}
+              </div>
+            )}
+            {/* Scrubber & Transport */}
           <div className="mt-6 space-y-4">
             <input
               type="range"

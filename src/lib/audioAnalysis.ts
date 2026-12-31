@@ -58,15 +58,30 @@ function estimatePitchHz(
   return sampleRate / bestLag;
 }
 
+const FALLBACK_METRICS = (buckets: number): AcousticMetrics => ({
+  durationSeconds: 0,
+  amplitudeEnvelope: Array.from({ length: buckets }, () => 0.12),
+  pitchContour: Array.from({ length: buckets }, () => null),
+  pitchRangeSemitones: 0,
+  medianPitchHz: null,
+  pauseCount: 0,
+  pauseRatioPct: 0,
+});
+
+// Decoding expands audio to raw PCM (roughly 10 MB per minute at 44.1 kHz
+// mono float32), so an oversized legacy blob must not be decoded whole.
+const MAX_ANALYSIS_BYTES = 45 * 1024 * 1024;
+
 export async function analyzeAudioAcoustics(
   blob: Blob,
   buckets = 72
 ): Promise<AcousticMetrics> {
+  if (blob.size > MAX_ANALYSIS_BYTES) return FALLBACK_METRICS(buckets);
+  let ctx: AudioContext | null = null;
   try {
     const arrayBuffer = await blob.arrayBuffer();
-    const ctx = new AudioContext();
+    ctx = new AudioContext();
     const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-    await ctx.close();
 
     const samples = audioBuffer.getChannelData(0);
     const sampleRate = audioBuffer.sampleRate;
@@ -174,14 +189,10 @@ export async function analyzeAudioAcoustics(
       pauseRatioPct,
     };
   } catch {
-    return {
-      durationSeconds: 0,
-      amplitudeEnvelope: Array.from({ length: buckets }, () => 0.12),
-      pitchContour: Array.from({ length: buckets }, () => null),
-      pitchRangeSemitones: 0,
-      medianPitchHz: null,
-      pauseCount: 0,
-      pauseRatioPct: 0,
-    };
+    return FALLBACK_METRICS(buckets);
+  } finally {
+    // Close even when decoding fails: browsers cap live AudioContexts,
+    // and a leaked one per bad file breaks later recording/analysis.
+    if (ctx) await ctx.close().catch(() => {});
   }
 }
