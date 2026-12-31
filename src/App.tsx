@@ -11,6 +11,7 @@ const AudiobookLab = React.lazy(() => import('./components/AudiobookLab').then((
 import { LandingPage } from './components/LandingPage';
 import { BrandLogo } from './components/BrandLogo';
 import {
+  clearAllLocalData,
   deleteSession,
   getAllSessions,
   getMediaBlobs,
@@ -31,8 +32,39 @@ import type {
   WatchChecklist,
 } from './types/mirror';
 
+// Hash routes make every view linkable/shareable (e.g. #/audiobook-lab for
+// promotion, #/methodology for support) and keep refresh + back/forward on
+// the view the user was on, instead of always landing back on the home page.
+// Hash routing needs no server rewrites, so it works on any static host.
+const VIEW_ROUTES: Record<AppView, { hash: string; title: string }> = {
+  landing: { hash: '#/', title: 'VoiceMirror — The 5-Minute Mirror Communication Studio' },
+  studio: { hash: '#/studio', title: 'Studio · VoiceMirror — The 5-Minute Mirror' },
+  audiobook: { hash: '#/audiobook-lab', title: 'Audiobook Lab · VoiceMirror — The 5-Minute Mirror' },
+  archive: { hash: '#/my-takes', title: 'My Takes · VoiceMirror — The 5-Minute Mirror' },
+  methodology: { hash: '#/methodology', title: 'Methodology · VoiceMirror — The 5-Minute Mirror' },
+};
+
+const HASH_TO_VIEW: Record<string, AppView> = {
+  '': 'landing',
+  '#': 'landing',
+  '#/': 'landing',
+  '#/studio': 'studio',
+  '#/audiobook-lab': 'audiobook',
+  '#/audiobook': 'audiobook',
+  '#/my-takes': 'archive',
+  '#/archive': 'archive',
+  '#/methodology': 'methodology',
+};
+
+function viewFromHash(hash: string): AppView {
+  // Unknown hashes land on the home page rather than a dead view.
+  return HASH_TO_VIEW[hash] ?? 'landing';
+}
+
 export default function App() {
-  const [view, setView] = useState<AppView>('landing');
+  const [view, setViewState] = useState<AppView>(() =>
+    typeof window === 'undefined' ? 'landing' : viewFromHash(window.location.hash)
+  );
   const [sessions, setSessions] = useState<MirrorSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [activeStep, setActiveStep] = useState<MirrorStep>(1);
@@ -41,15 +73,46 @@ export default function App() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [dataEpoch, setDataEpoch] = useState(0);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? null,
     [sessions, activeSessionId]
   );
 
-  // Load saved sessions from IndexedDB on mount
+  // Single navigation entry point: update the hash (pushes a history entry so
+  // Back works) and let the hashchange listener sync state. If the hash is
+  // already correct (e.g. re-clicking the current tab), just set state.
+  const navigateToView = (next: AppView) => {
+    const { hash } = VIEW_ROUTES[next];
+    if (window.location.hash === hash) {
+      setViewState(next);
+      return;
+    }
+    window.location.hash = hash;
+  };
+
+  // Sync view state from the URL on back/forward and pasted deep links.
   useEffect(() => {
-    (async () => {
+    const onHashChange = () => {
+      setViewState(viewFromHash(window.location.hash));
+      window.scrollTo({ top: 0 });
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  useEffect(() => {
+    document.title = VIEW_ROUTES[view].title;
+  }, [view]);
+
+  // Load saved sessions from IndexedDB on mount. A storage failure (another
+  // tab blocking the DB upgrade, private-mode limits) must surface with a
+  // retry, not leave the studio on "Loading..." forever.
+  const loadSessions = async () => {
+    try {
       const saved = await getAllSessions();
       setSessions(saved);
       if (saved.length > 0) {
@@ -57,8 +120,19 @@ export default function App() {
         setActiveSessionId(latest.id);
         setActiveStep(latest.currentStep);
       }
+      setLoadError('');
+    } catch {
+      setLoadError(
+        'Your saved takes could not be loaded from this browser. Close other VoiceMirror tabs, then try again — your recordings have not been deleted.'
+      );
+    } finally {
       setLoaded(true);
-    })();
+    }
+  };
+
+  useEffect(() => {
+    void loadSessions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Load media blobs for the active session and manage Object URLs cleanly
@@ -76,7 +150,15 @@ export default function App() {
         return;
       }
 
-      const blobs = await getMediaBlobs(activeSessionId);
+      let blobs;
+      try {
+        blobs = await getMediaBlobs(activeSessionId);
+      } catch {
+        if (!cancelled) {
+          setSaveError('The recording for this take could not be loaded from this browser. Try reloading; the take itself has not been deleted.');
+        }
+        return;
+      }
       if (cancelled) return;
 
       if (blobs) {
@@ -102,7 +184,13 @@ export default function App() {
   }, [activeSessionId]);
 
   const persistSession = async (updated: MirrorSession) => {
-    await saveSession(updated);
+    try {
+      await saveSession(updated);
+      setSaveError('');
+    } catch {
+      // Keep working in memory, but never pretend the change was saved.
+      setSaveError('This change could not be saved in this browser (storage may be full or blocked). It will be lost on refresh until saving works again.');
+    }
     setSessions((prev) => {
       const exists = prev.some((s) => s.id === updated.id);
       const next = exists
@@ -120,13 +208,13 @@ export default function App() {
     await persistSession(session);
     setActiveSessionId(session.id);
     setActiveStep(2);
-    setView('studio');
+    navigateToView('studio');
   };
 
   const handleStartNewTake = () => {
     setActiveSessionId(null);
     setActiveStep(1);
-    setView('studio');
+    navigateToView('studio');
   };
 
   const handleLoadSample = async () => {
@@ -134,7 +222,7 @@ export default function App() {
     await persistSession(sample);
     setActiveSessionId(sample.id);
     setActiveStep(sample.currentStep);
-    setView('studio');
+    navigateToView('studio');
   };
 
   const handleSelectStep = async (step: MirrorStep) => {
@@ -245,7 +333,7 @@ export default function App() {
     const targetStep: MirrorStep =
       !unlocked && found.currentStep > 2 ? 2 : found.currentStep;
     setActiveStep(targetStep);
-    setView('studio');
+    navigateToView('studio');
   };
 
   const handleDeleteSession = async (id: string) => {
@@ -255,6 +343,15 @@ export default function App() {
       setActiveSessionId(null);
       setActiveStep(1);
     }
+  };
+
+  const handleDeleteAllData = async () => {
+    await clearAllLocalData();
+    setSessions([]);
+    setActiveSessionId(null);
+    setActiveStep(1);
+    // Remount components holding cached local state (e.g. focus habits).
+    setDataEpoch((epoch) => epoch + 1);
   };
 
   const isUnlocked = activeSession
@@ -268,7 +365,7 @@ export default function App() {
        <div className="max-w-[1200px] mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-3 sm:gap-5 whitespace-nowrap"> 
           <button
             type="button"
-            onClick={() => setView('landing')}
+            onClick={() => navigateToView('landing')}
             className="shrink-0 cursor-pointer"
           >
             <BrandLogo variant={view === 'landing' ? 'light' : 'dark'} />
@@ -277,7 +374,7 @@ export default function App() {
           <nav className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm font-medium overflow-x-auto whitespace-nowrap">
             <button
               type="button"
-              onClick={() => setView('studio')}
+              onClick={() => navigateToView('studio')}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 view === 'studio'
                   ? 'border-[#FACC15] text-[#F5F5F4]'
@@ -288,7 +385,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => setView('audiobook')}
+              onClick={() => navigateToView('audiobook')}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 view === 'audiobook'
                   ? 'border-[#FACC15] text-[#F5F5F4]'
@@ -300,7 +397,7 @@ export default function App() {
       {sessions.length > 0 && (
     <button
               type="button"
-              onClick={() => setView('archive')}
+              onClick={() => navigateToView('archive')}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 view === 'archive'
                   ? 'border-[#FACC15] text-[#F5F5F4]'
@@ -312,7 +409,7 @@ export default function App() {
       )}
             <button
               type="button"
-              onClick={() => setView('methodology')}
+              onClick={() => navigateToView('methodology')}
               className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                 view === 'methodology'
                   ? 'border-[#FACC15] text-[#F5F5F4]'
@@ -350,17 +447,34 @@ export default function App() {
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-6 py-8">
         <Suspense fallback={<div className="py-20 text-center text-sm text-zinc-400">Loading...</div>}>
+        {saveError && (
+          <div role="alert" className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-500/40 bg-red-500/10 px-4 py-3 text-sm text-red-100">
+            <span>{saveError}</span>
+            <button type="button" onClick={() => setSaveError('')} className="font-medium underline underline-offset-2">Dismiss</button>
+          </div>
+        )}
         {!loaded ? (
-          <div className="py-16 text-center text-sm text-[#9CA3AF]">
+          <div className="py-16 text-center text-sm text-[#9CA3AF]" role="status">
             Loading studio workspace...
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="mx-auto max-w-md space-y-4 py-16 text-center">
+            <p className="text-sm text-[#9CA3AF]">{loadError}</p>
+            <button
+              type="button"
+              onClick={() => { setLoaded(false); void loadSessions(); }}
+              className="rounded-lg bg-[#FACC15] px-4 py-2 text-sm font-semibold text-[#0B0C0E] hover:bg-[#FDE047]"
+            >
+              Try loading my takes again
+            </button>
           </div>
         ) : view === 'landing' ? (
           <LandingPage
             sessionCount={sessions.length}
-            onStartStudio={() => setView('studio')}
-            onOpenArchive={() => setView('archive')}
-            onOpenMethodology={() => setView('methodology')}
-            onOpenAudiobook={() => setView('audiobook')}
+            onStartStudio={() => navigateToView('studio')}
+            onOpenArchive={() => navigateToView('archive')}
+            onOpenMethodology={() => navigateToView('methodology')}
+            onOpenAudiobook={() => navigateToView('audiobook')}
             onLoadSample={handleLoadSample}
           />
         ) : view === 'audiobook' ? (
@@ -371,6 +485,8 @@ export default function App() {
             activeSessionId={activeSessionId}
             onSelectSession={handleSelectSessionFromArchive}
             onDeleteSession={handleDeleteSession}
+            onDeleteAllData={handleDeleteAllData}
+            dataEpoch={dataEpoch}
             onStartNewTake={handleStartNewTake}
             onLoadSample={handleLoadSample}
           />
@@ -398,7 +514,7 @@ export default function App() {
                 {sessions.length > 1 && (
                   <button
                     type="button"
-                    onClick={() => setView('archive')}
+                    onClick={() => navigateToView('archive')}
                     className="text-xs font-medium text-[#9CA3AF] hover:text-[#FACC15] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     Switch Take
@@ -443,7 +559,7 @@ export default function App() {
                 audioUrl={audioUrl}
                 videoUrl={videoUrl}
                 onSaveTranscript={handleSaveTranscript}
-                onOpenArchive={() => setView('archive')}
+                onOpenArchive={() => navigateToView('archive')}
                 onStartNewTake={handleStartNewTake}
               />
             )}

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { CONVERSATION_SPARKS, formatClock } from '../lib/format';
 import type { MirrorSession, SessionMediaBlobs } from '../types/mirror';
+import { sanitizeStoryEntries } from '../lib/localData';
 
 interface StoryBankPromptItem {
   id: string;
@@ -23,7 +24,7 @@ function loadStoryBankPrompts(): StoryBankPromptItem[] {
   if (typeof window === 'undefined') return [];
   try {
     const raw = window.localStorage.getItem('five_minute_mirror_story_bank_v1');
-    return raw ? (JSON.parse(raw) as StoryBankPromptItem[]) : [];
+    return raw ? sanitizeStoryEntries(JSON.parse(raw)) : [];
   } catch {
     return [];
   }
@@ -46,6 +47,29 @@ function inferMimeFromFilename(name: string): string {
   if (lower.endsWith('.m4a')) return 'audio/mp4';
   if (lower.endsWith('.ogg')) return 'audio/ogg';
   return 'audio/mpeg';
+}
+
+/**
+ * getUserMedia rejects with a DOMException whose name says what actually
+ * happened; each name deserves its own recovery advice instead of echoing
+ * the browser's raw message.
+ */
+function describeMediaError(err: unknown, mode: 'video' | 'audio'): string {
+  const name = err instanceof DOMException ? err.name : '';
+  const device = mode === 'video' ? 'Camera and microphone' : 'Microphone';
+  switch (name) {
+    case 'NotAllowedError':
+    case 'SecurityError':
+      return `${device} access was blocked. Allow it in your browser's site settings, switch to ${mode === 'video' ? 'Mic-Only mode, ' : ''}or upload a pre-recorded clip instead.`;
+    case 'NotFoundError':
+    case 'OverconstrainedError':
+      return `No ${mode === 'video' ? 'camera/microphone' : 'microphone'} matching this mode was found. Connect a device, switch mode, or upload a pre-recorded clip.`;
+    case 'NotReadableError':
+    case 'AbortError':
+      return `${device} is busy or could not be started — another app may be using it. Close that app and try again, or upload a pre-recorded clip.`;
+    default:
+      return `${device} unavailable. Check your browser permission, switch mode, or upload a pre-recorded clip.`;
+  }
 }
 
 function pickSupportedMime(candidates: string[]): string {
@@ -84,6 +108,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
   const animFrameRef = useRef<number | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const startTimeRef = useRef<number>(0);
+  const isRecordingRef = useRef(false);
 
   const stopTracksAndMeter = () => {
     if (animFrameRef.current !== null) {
@@ -107,6 +132,18 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
     setPermissionError(null);
 
     try {
+      if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) {
+        setPermissionError(
+          'Camera and microphone need a secure (HTTPS) page in a supported browser. Open VoiceMirror over HTTPS, or upload a pre-recorded clip instead.'
+        );
+        return;
+      }
+      if (typeof MediaRecorder === 'undefined') {
+        setPermissionError(
+          'This browser cannot record media (MediaRecorder is unavailable). Try a current Chrome, Edge, Firefox or Safari, or upload a pre-recorded clip.'
+        );
+        return;
+      }
       const constraints: MediaStreamConstraints =
         mode === 'video'
           ? {
@@ -128,6 +165,21 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
 
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       streamRef.current = stream;
+
+      // A device can vanish mid-session (unplugged headset, OS revokes
+      // permission). Surface that instead of recording silence/black video.
+      stream.getTracks().forEach((track) => {
+        track.addEventListener('ended', () => {
+          if (streamRef.current !== stream) return;
+          setStreamReady(false);
+          setAudioLevel(0);
+          setPermissionError(
+            isRecordingRef.current
+              ? `Your ${track.kind} disconnected during recording. Finish & Lock Take to keep what was captured, then reconnect the device for the next take.`
+              : `Your ${track.kind} disconnected. Reconnect it, switch mode, or upload a pre-recorded clip.`
+          );
+        });
+      });
 
       if (mode === 'video' && videoPreviewRef.current) {
         videoPreviewRef.current.srcObject = stream;
@@ -155,19 +207,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
       updateMeter();
       setStreamReady(true);
     } catch (err) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'Camera or microphone permission was denied.';
-      if (mode === 'video') {
-        setPermissionError(
-          `Camera unavailable (${msg}). Switch to Mic-Only mode or upload a pre-recorded clip.`
-        );
-      } else {
-        setPermissionError(
-          `Microphone unavailable (${msg}). Allow microphone access or upload an existing recording.`
-        );
-      }
+      setPermissionError(describeMediaError(err, mode));
     }
   };
 
@@ -265,6 +305,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
       videoBlob,
     });
     setIsSaving(false);
+    isRecordingRef.current = false;
     setIsRecording(false);
   };
 
@@ -310,6 +351,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
     audioRec.start(1000);
     startTimeRef.current = Date.now();
     setElapsedSeconds(0);
+    isRecordingRef.current = true;
     setIsRecording(true);
 
     timerRef.current = window.setInterval(() => {
@@ -519,6 +561,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
             <button
               type="button"
               onClick={() => setMirrored((prev) => !prev)}
+              aria-pressed={mirrored}
               className="absolute top-4 right-4 flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-black/70 hover:bg-black/85 text-xs font-medium text-[#E5E7EB] border border-white/10 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <FlipHorizontal2 className="w-3.5 h-3.5" />
@@ -535,6 +578,21 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
           </div>
         </div>
 
+        {/* Status for assistive tech: always rendered so changes are
+            announced (WCAG 4.1.3) without moving focus; the ticking clock
+            itself stays aria-live="off" to avoid per-second announcements. */}
+        <p className="sr-only" role="status">
+          {isSaving
+            ? 'Saving your take.'
+            : isRecording
+              ? 'Recording in progress.'
+              : streamReady
+                ? 'Camera and microphone ready.'
+                : cameraMode === 'upload'
+                  ? 'Upload mode. Choose a video or audio file.'
+                  : 'Waiting for camera and microphone.'}
+        </p>
+
         {/* Transport & Capture Controls */}
         <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-xl border border-[#22262E] bg-[#121417]">
           <div className="flex items-center gap-4">
@@ -542,7 +600,16 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
               <span className="text-[11px] text-[#9CA3AF] uppercase tracking-wider">
                 {isRecording ? 'Remaining' : 'Target Duration'}
               </span>
-              <span className="font-mono-tabular text-2xl font-semibold text-[#F5F5F4]">
+              <span
+                className="font-mono-tabular text-2xl font-semibold text-[#F5F5F4]"
+                role="timer"
+                aria-live="off"
+                aria-label={
+                  isRecording
+                    ? `${formatClock(remainingSeconds)} remaining`
+                    : 'Target duration 5 minutes'
+                }
+              >
                 {isRecording ? formatClock(remainingSeconds) : '05:00'}
               </span>
             </div>
@@ -553,7 +620,14 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
               <span className="text-[11px] text-[#9CA3AF] uppercase tracking-wider">
                 Mic Input
               </span>
-              <div className="flex items-center gap-1 h-3">
+              <div
+                className="flex items-center gap-1 h-3"
+                role="meter"
+                aria-label="Microphone input level"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={audioLevel}
+              >
                 {Array.from({ length: 12 }).map((_, i) => {
                   const threshold = (i + 1) * 8;
                   const active = audioLevel >= threshold;
@@ -580,6 +654,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
                 <button
                   type="button"
                   onClick={() => setCameraMode('video')}
+                  aria-pressed={cameraMode === 'video'}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     cameraMode === 'video'
                       ? 'bg-[#1F242E] text-[#F5F5F4]'
@@ -592,6 +667,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
                 <button
                   type="button"
                   onClick={() => setCameraMode('audio')}
+                  aria-pressed={cameraMode === 'audio'}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     cameraMode === 'audio'
                       ? 'bg-[#1F242E] text-[#F5F5F4]'
@@ -604,6 +680,7 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
                 <button
                   type="button"
                   onClick={() => setCameraMode('upload')}
+                  aria-pressed={cameraMode === 'upload'}
                   className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     cameraMode === 'upload'
                       ? 'bg-[#1F242E] text-[#F5F5F4]'
@@ -650,8 +727,20 @@ export function RecordStage({ onSessionCreated }: RecordStageProps) {
           </div>
         </div>
 
+        <p className="text-xs text-[#9CA3AF] leading-relaxed">
+          Private by default: your recording is stored only in this
+          browser&apos;s local archive. Nothing is uploaded until you
+          explicitly request an AI audit, narration, comparison or drill
+          evaluation — then that recording (or sampled frames / passage text)
+          is sent for analysis. See the{' '}
+          <a href="/privacy.html" className="underline hover:text-[#F5F5F4]">
+            privacy page
+          </a>
+          .
+        </p>
+
         {permissionError && (
-          <div className="flex items-start gap-3 p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-sm">
+          <div role="alert" className="flex items-start gap-3 p-4 rounded-xl border border-amber-500/30 bg-amber-500/10 text-amber-200 text-sm">
             <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" />
             <p>{permissionError}</p>
           </div>

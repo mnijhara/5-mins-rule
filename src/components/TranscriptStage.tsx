@@ -10,6 +10,9 @@ import {
   Loader2,
 } from 'lucide-react';
 import { formatClock } from '../lib/format';
+import { computeSpeechMetrics, paceBandLabel } from '../lib/speechMetrics';
+import { postJson, expectFields } from '../lib/apiClient';
+import { clampSeekTime, safePlay } from '../lib/playback';
 import type { MirrorSession, TranscriptAnalysis } from '../types/mirror';
 
 interface TranscriptStageProps {
@@ -69,6 +72,7 @@ export function TranscriptStage({
   const [isGenerating, setIsGenerating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
 
   const analysis = session.transcript;
   const totalFillers = analysis
@@ -78,19 +82,46 @@ export function TranscriptStage({
     analysis && analysis.fillerBreakdown.length > 0
       ? [...analysis.fillerBreakdown].sort((a, b) => b.count - a.count)[0]
       : null;
+  // Headline numbers recomputed on-device from the verbatim transcript and
+  // the known duration, rather than trusting the model's arithmetic.
+  const checkedMetrics = analysis
+    ? computeSpeechMetrics({
+        transcript:
+          analysis.verbatimTranscript ||
+          analysis.segments.map((seg) => seg.text).join(' '),
+        durationSeconds: session.durationSeconds,
+        fillerCount: totalFillers,
+        segments: analysis.segments,
+      })
+    : null;
 
   useEffect(() => {
     const el = mediaRef.current;
     if (!el) return;
 
     const onTime = () => setCurrentTime(el.currentTime);
+    const onPlay = () => {
+      setIsPlaying(true);
+      setPlaybackError(null);
+    };
+    const onPause = () => setIsPlaying(false);
     const onEnded = () => setIsPlaying(false);
+    const onError = () =>
+      setPlaybackError(
+        'This recording could not be loaded for playback. It may be in a format this browser cannot decode.'
+      );
 
     el.addEventListener('timeupdate', onTime);
+    el.addEventListener('play', onPlay);
+    el.addEventListener('pause', onPause);
     el.addEventListener('ended', onEnded);
+    el.addEventListener('error', onError);
     return () => {
       el.removeEventListener('timeupdate', onTime);
+      el.removeEventListener('play', onPlay);
+      el.removeEventListener('pause', onPause);
       el.removeEventListener('ended', onEnded);
+      el.removeEventListener('error', onError);
     };
   }, [audioUrl, videoUrl]);
 
@@ -105,23 +136,26 @@ export function TranscriptStage({
     setError(null);
 
     try {
-      const response = await fetch(
+      const payload = await postJson<TranscriptAnalysis>(
         `/api/analyze-speech?durationSeconds=${Math.max(1, session.durationSeconds)}`,
         {
-          method: 'POST',
-          headers: {
-            'Content-Type': targetBlob.type || 'audio/webm',
-          },
+          headers: { 'Content-Type': targetBlob.type || 'audio/webm' },
           body: targetBlob,
-        }
+        },
+        { fallbackMessage: 'Failed to generate AI transcript.' }
       );
 
-      const payload = await response.json();
-      if (!response.ok) {
-        throw new Error(payload?.error || `Analysis failed (${response.status})`);
-      }
-
-      await onSaveTranscript(payload as TranscriptAnalysis);
+      await onSaveTranscript(
+        expectFields<TranscriptAnalysis>(
+          payload,
+          {
+            strings: ['verbatimTranscript', 'summary'],
+            arrays: ['segments', 'strengths', 'frictionPoints', 'nextTakeDrills', 'fillerBreakdown'],
+            numbers: ['totalWords', 'wordsPerMinute'],
+          },
+          'Failed to generate AI transcript.'
+        )
+      );
     } catch (err) {
       setError(
         err instanceof Error
@@ -136,23 +170,23 @@ export function TranscriptStage({
   const seekTo = async (seconds: number) => {
     const el = mediaRef.current;
     if (!el) return;
-    el.currentTime = seconds;
-    setCurrentTime(seconds);
-    if (!isPlaying) {
-      await el.play();
-      setIsPlaying(true);
+    // Segment timestamps come from the AI audit and can overshoot the
+    // take; clamp instead of seeking past the end.
+    const target = clampSeekTime(seconds, el.duration || session.durationSeconds);
+    el.currentTime = target;
+    setCurrentTime(target);
+    if (el.paused) {
+      setPlaybackError(await safePlay(el));
     }
   };
 
   const togglePlay = async () => {
     const el = mediaRef.current;
     if (!el) return;
-    if (isPlaying) {
+    if (!el.paused) {
       el.pause();
-      setIsPlaying(false);
     } else {
-      await el.play();
-      setIsPlaying(true);
+      setPlaybackError(await safePlay(el));
     }
   };
 
@@ -161,6 +195,20 @@ export function TranscriptStage({
     const lines = [
       `# ${session.title} — The 5-Minute Mirror Report`,
       `Duration: ${formatClock(session.durationSeconds)} | Words: ${analysis.totalWords} | Pace: ${analysis.wordsPerMinute} WPM | Fillers: ${totalFillers}`,
+      ...(checkedMetrics
+        ? [
+            `Checked on-device from transcript: ${checkedMetrics.wordCount} words` +
+              (checkedMetrics.wordsPerMinute !== null
+                ? ` | ${checkedMetrics.wordsPerMinute} WPM (${checkedMetrics.paceBand ? paceBandLabel(checkedMetrics.paceBand) : ''})`
+                : '') +
+              (checkedMetrics.fillerPerMinute !== null
+                ? ` | Fillers: ${checkedMetrics.fillerPerMinute}/min (${checkedMetrics.fillerPer100Words ?? '—'} per 100 words)`
+                : '') +
+              (checkedMetrics.segmentPaceRange
+                ? ` | Segment pace: ${checkedMetrics.segmentPaceRange.minWpm}–${checkedMetrics.segmentPaceRange.maxWpm} WPM (fastest from ${formatClock(checkedMetrics.segmentPaceRange.fastestStartSeconds)})`
+                : ''),
+          ]
+        : []),
       '',
       '## Summary',
       analysis.summary,
@@ -346,6 +394,42 @@ export function TranscriptStage({
             </div>
           </div>
 
+          {checkedMetrics && checkedMetrics.wordCount > 0 && (
+            <p className="text-xs text-[#9CA3AF] leading-relaxed" role="status">
+              Checked on this device from the transcript:{' '}
+              <span className="text-[#E5E7EB]">{checkedMetrics.wordCount} words</span>
+              {checkedMetrics.wordsPerMinute !== null && (
+                <>
+                  {' '}·{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.wordsPerMinute} WPM
+                  </span>
+                  {checkedMetrics.paceBand &&
+                    ` (${paceBandLabel(checkedMetrics.paceBand).toLowerCase()})`}
+                </>
+              )}
+              {checkedMetrics.fillerPerMinute !== null && (
+                <>
+                  {' '}· fillers{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.fillerPerMinute}/min
+                  </span>
+                  {checkedMetrics.fillerPer100Words !== null &&
+                    ` (${checkedMetrics.fillerPer100Words} per 100 words)`}
+                </>
+              )}
+              {checkedMetrics.segmentPaceRange && (
+                <>
+                  {' '}· segment pace {checkedMetrics.segmentPaceRange.minWpm}–
+                  {checkedMetrics.segmentPaceRange.maxWpm} WPM, fastest from{' '}
+                  {formatClock(checkedMetrics.segmentPaceRange.fastestStartSeconds)}
+                </>
+              )}
+              . Filler density is the number to shrink take over take — aim to
+              replace each crutch with a silent pause.
+            </p>
+          )}
+
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
             {/* Left 7 cols: Synced Verbatim Transcript */}
             <div className="lg:col-span-7 flex flex-col gap-5">
@@ -365,6 +449,11 @@ export function TranscriptStage({
                       src={audioUrl || undefined}
                       className="hidden"
                     />
+                  )}
+                  {playbackError && (
+                    <div role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-200">
+                      {playbackError}
+                    </div>
                   )}
                   <div className="flex items-center justify-between gap-4">
                     <button

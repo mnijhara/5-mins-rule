@@ -4,6 +4,7 @@ import type {
   MirrorSession,
   SessionMediaBlobs,
 } from '../types/mirror';
+import { sanitizeAudiobookSession, sanitizeMirrorSession } from './localData';
 
 const DB_NAME = 'five_minute_mirror_db';
 const DB_VERSION = 2;
@@ -32,6 +33,10 @@ function openDatabase(): Promise<IDBDatabase> {
     };
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
+    // Another tab holding an older DB version would otherwise leave this
+    // promise pending forever with no feedback in the UI.
+    request.onblocked = () =>
+      reject(new Error('Local storage is blocked by another open tab. Close other VoiceMirror tabs and try again.'));
   });
 }
 
@@ -61,7 +66,10 @@ export async function getAllSessions(): Promise<MirrorSession[]> {
     const tx = db.transaction(SESSIONS_STORE, 'readonly');
     const request = tx.objectStore(SESSIONS_STORE).getAll();
     request.onsuccess = () => {
-      const items = (request.result as MirrorSession[]) || [];
+      // Legacy/corrupt records are repaired or dropped, never trusted raw.
+      const items = (Array.isArray(request.result) ? request.result : [])
+        .map(sanitizeMirrorSession)
+        .filter((s): s is MirrorSession => s !== null);
       items.sort((a, b) => b.createdAt - a.createdAt);
       resolve(items);
     };
@@ -74,7 +82,7 @@ export async function getSession(id: string): Promise<MirrorSession | undefined>
   return new Promise((resolve, reject) => {
     const tx = db.transaction(SESSIONS_STORE, 'readonly');
     const request = tx.objectStore(SESSIONS_STORE).get(id);
-    request.onsuccess = () => resolve(request.result as MirrorSession | undefined);
+    request.onsuccess = () => resolve(sanitizeMirrorSession(request.result) ?? undefined);
     request.onerror = () => reject(request.error);
   });
 }
@@ -126,7 +134,9 @@ export async function getAllAudiobookSessions(): Promise<AudiobookSession[]> {
     const tx = db.transaction(AUDIOBOOK_SESSIONS_STORE, 'readonly');
     const request = tx.objectStore(AUDIOBOOK_SESSIONS_STORE).getAll();
     request.onsuccess = () => {
-      const items = (request.result as AudiobookSession[]) || [];
+      const items = (Array.isArray(request.result) ? request.result : [])
+        .map(sanitizeAudiobookSession)
+        .filter((s): s is AudiobookSession => s !== null);
       items.sort((a, b) => b.createdAt - a.createdAt);
       resolve(items);
     };
@@ -158,4 +168,40 @@ export async function deleteAudiobookSession(id: string): Promise<void> {
     tx.oncomplete = () => resolve();
     tx.onerror = () => reject(tx.error);
   });
+}
+
+// localStorage keys owned by other modules (StoryBankPanel, focusPlan).
+// Keep in sync so "delete all" really removes everything on this device.
+const LOCAL_STORAGE_KEYS = [
+  'five_minute_mirror_story_bank_v1',
+  'five_minute_mirror_top4_habits_v1',
+];
+
+/**
+ * Remove every locally stored take, recording, audiobook read, story-bank
+ * entry and focus habit from this browser. Material already sent for an AI
+ * analysis is not affected (see privacy.html). Irreversible by design —
+ * callers must confirm with the user first.
+ */
+export async function clearAllLocalData(): Promise<void> {
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(
+      [SESSIONS_STORE, MEDIA_STORE, AUDIOBOOK_SESSIONS_STORE, AUDIOBOOK_MEDIA_STORE],
+      'readwrite'
+    );
+    tx.objectStore(SESSIONS_STORE).clear();
+    tx.objectStore(MEDIA_STORE).clear();
+    tx.objectStore(AUDIOBOOK_SESSIONS_STORE).clear();
+    tx.objectStore(AUDIOBOOK_MEDIA_STORE).clear();
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error ?? new Error('Deleting local data was aborted.'));
+  });
+  try {
+    for (const key of LOCAL_STORAGE_KEYS) window.localStorage.removeItem(key);
+  } catch {
+    // IndexedDB (recordings/history) is already cleared; a localStorage
+    // failure here must not report the whole deletion as failed.
+  }
 }

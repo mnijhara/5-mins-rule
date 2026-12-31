@@ -33,8 +33,29 @@ app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), geolocation=()');
+  // The studio is never meant to be framed (camera/mic UI — clickjacking).
+  res.setHeader('X-Frame-Options', 'DENY');
   if (process.env.NODE_ENV === 'production') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    // Scoped to what the built app actually loads: own bundle, Google Fonts,
+    // blob:/data: recordings and frames. Dev is exempt (Vite HMR needs ws:).
+    res.setHeader(
+      'Content-Security-Policy',
+      [
+        "default-src 'self'",
+        "base-uri 'self'",
+        "object-src 'none'",
+        "frame-ancestors 'none'",
+        "form-action 'self'",
+        "script-src 'self'",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com data:",
+        "img-src 'self' data: blob:",
+        "media-src 'self' data: blob:",
+        "connect-src 'self'",
+        "worker-src 'self' blob:",
+      ].join('; ')
+    );
   }
   next();
 });
@@ -195,6 +216,23 @@ const ALLOWED_MEDIA_MIME_TYPES = new Set([
 
 function isAllowedMediaMimeType(mimeType: string): boolean {
   return ALLOWED_MEDIA_MIME_TYPES.has(mimeType);
+}
+
+// Base64 payload guards for the JSON AI endpoints. The express.json limits
+// (25-45 MB) bound the whole body, but each inline recording also needs its
+// own cap so one field cannot consume the entire budget / AI quota.
+const MAX_COMPARE_AUDIO_BASE64_CHARS = 20_000_000; // ~15 MB decoded, per track
+const MAX_DRILL_AUDIO_BASE64_CHARS = 12_000_000; // ~9 MB decoded, per take
+const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function isValidBase64Payload(value: unknown, maxChars: number): value is string {
+  return (
+    typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= maxChars &&
+    value.length % 4 !== 1 &&
+    BASE64_PATTERN.test(value)
+  );
 }
 
 // Clamp client-supplied durations so prompts and WPM maths stay sane.
@@ -577,7 +615,7 @@ app.post(
         refDurationSeconds?: number;
       };
 
-      if ((passageText || '').length > 20000) {
+      if (typeof passageText === 'string' && passageText.length > 20000) {
         res.status(413).json({ error: 'Passage text is too long. Keep it under 20,000 characters.' });
         return;
       }
@@ -587,13 +625,29 @@ app.post(
         });
         return;
       }
+      if (
+        !isValidBase64Payload(userAudioBase64, MAX_COMPARE_AUDIO_BASE64_CHARS) ||
+        !isValidBase64Payload(refAudioBase64, MAX_COMPARE_AUDIO_BASE64_CHARS)
+      ) {
+        res.status(413).json({
+          error: 'One of the audio tracks is too large or invalid. Try a shorter recording.',
+        });
+        return;
+      }
 
-      const ai = getAiClient();
       const safeUserMime = normalizeMimeType(userMimeType);
       const safeRefMime = normalizeMimeType(refMimeType);
+      if (!isAllowedMediaMimeType(safeUserMime) || !isAllowedMediaMimeType(safeRefMime)) {
+        res.status(415).json({
+          error: 'Unsupported media type. Upload an audio or video recording (WebM, MP4, MOV, MP3, WAV, M4A or OGG).',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
       const wordCount = Math.max(
         1,
-        (passageText || '').trim().split(/\s+/).filter(Boolean).length
+        (typeof passageText === 'string' ? passageText : '').trim().split(/\s+/).filter(Boolean).length
       );
 
       const prompt = `You are a vocal communication coach trained in Vinh Giang's "Before We Forget: How to Connect" and "88-Key Piano" vocal methodology.
@@ -604,7 +658,7 @@ You have been given TWO audio recordings of the same book passage:
 
 Passage text (${wordCount} words):
 """
-${(passageText || '').trim() || '(Passage read from uploaded clip)'}
+${(typeof passageText === 'string' ? passageText : '').trim() || '(Passage read from uploaded clip)'}
 """
 
 Compare Audio 1 (User) directly against Audio 2 (Audiobook Reference) across Vinh Giang's Vocal Foundations:
@@ -727,10 +781,32 @@ app.post(
         res.status(400).json({ error: 'Recorded drill audio is required.' });
         return;
       }
+      if (
+        !isValidBase64Payload(userAudioBase64, MAX_DRILL_AUDIO_BASE64_CHARS) ||
+        (baselineAudioBase64 !== undefined &&
+          baselineAudioBase64 !== null &&
+          baselineAudioBase64 !== '' &&
+          !isValidBase64Payload(baselineAudioBase64, MAX_DRILL_AUDIO_BASE64_CHARS))
+      ) {
+        res.status(413).json({
+          error: 'That drill recording is too large or invalid. Try a shorter take.',
+        });
+        return;
+      }
 
-      const ai = getAiClient();
       const safeMime = normalizeMimeType(userMimeType);
       const hasBaseline = Boolean(baselineAudioBase64);
+      if (
+        !isAllowedMediaMimeType(safeMime) ||
+        (hasBaseline && !isAllowedMediaMimeType(normalizeMimeType(baselineMimeType)))
+      ) {
+        res.status(415).json({
+          error: 'Unsupported media type. Upload an audio or video recording (WebM, MP4, MOV, MP3, WAV, M4A or OGG).',
+        });
+        return;
+      }
+
+      const ai = getAiClient();
 
       const drillGuidance: Record<string, string> = {
         '88-keys': hasBaseline
@@ -748,7 +824,7 @@ app.post(
 
       const prompt = `You are Vinh Giang's vocal coaching assistant evaluating a short targeted speaking drill.
 Drill Focus: ${drillType || 'vocal-drill'}
-Prompt / Sentence: "${(promptText || '').trim().slice(0, 2000)}"
+Prompt / Sentence: "${(typeof promptText === 'string' ? promptText : '').trim().slice(0, 2000)}"
 Measured Target Acoustics: Duration ${clampDurationSeconds(durationSeconds, 10)}s, Pitch Span ${pitchRangeSemitones ?? 0} semitones, Pauses (>=0.35s) ${pauseCount ?? 0}.
 
 Rubric: ${rubric}
@@ -823,6 +899,13 @@ app.post(
 
       if (!Array.isArray(frames) || frames.length === 0) {
         res.status(400).json({ error: 'At least one video frame is required.' });
+        return;
+      }
+
+      // Cap the count before any per-frame work: only 6 frames are sampled,
+      // so a huge array is pure abuse surface within the 10 MB body limit.
+      if (frames.length > 12) {
+        res.status(413).json({ error: 'Too many video frames. Send at most 12 sampled frames.' });
         return;
       }
 
@@ -927,18 +1010,55 @@ async function startServer() {
         immutable: true,
       }),
     );
+    // Canonical entry points: the SPA lives at / with hash routes
+    // (#/studio etc. — see src/App.tsx). Extensionless legal pages and
+    // path-style view URLs redirect to their canonical form instead of
+    // serving duplicate shells.
+    const canonicalRedirects: Record<string, string> = {
+      '/index.html': '/',
+      '/privacy': '/privacy.html',
+      '/terms': '/terms.html',
+      '/studio': '/#/studio',
+      '/audiobook-lab': '/#/audiobook-lab',
+      '/audiobook': '/#/audiobook-lab',
+      '/my-takes': '/#/my-takes',
+      '/archive': '/#/my-takes',
+      '/methodology': '/#/methodology',
+    };
+    app.get(Object.keys(canonicalRedirects), (req, res) => {
+      // Express routing tolerates a trailing slash; the map does not.
+      const key = req.path.length > 1 ? req.path.replace(/\/$/, '') : req.path;
+      res.redirect(301, canonicalRedirects[key]);
+    });
     app.use(
       express.static(distPath, {
         setHeaders: (res, filePath) => {
-          if (filePath.endsWith('index.html')) {
+          // HTML (shell + privacy/terms) must revalidate so deploys and
+          // legal-copy fixes are picked up immediately; hashed assets are
+          // handled by the immutable /assets mount above.
+          if (filePath.endsWith('.html')) {
             res.setHeader('Cache-Control', 'no-cache');
           }
         },
       }),
     );
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
       res.setHeader('Cache-Control', 'no-cache');
+      if (req.path !== '/') {
+        // Real 404 for unknown paths (scanners, stale links, missing
+        // assets) instead of a soft-404 SPA shell with HTTP 200. The shell
+        // body still renders the landing view for humans following a bad
+        // link, but search engines see the 404 + noindex.
+        res.status(404);
+        res.setHeader('X-Robots-Tag', 'noindex');
+      }
       res.sendFile(path.join(distPath, 'index.html'));
+    });
+    // Non-GET requests to unknown non-API paths: JSON 404, not Express's
+    // default HTML error page. (Known /api/* routes and the unknown-/api
+    // JSON 404 above are registered before this.)
+    app.use((_req, res) => {
+      res.status(404).json({ error: 'Not found.' });
     });
   }
 

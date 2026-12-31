@@ -1,19 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { BookMarked, Plus, Trash2 } from 'lucide-react';
+import { sanitizeStoryEntries, type StoryEntry } from '../lib/localData';
 
-export interface StoryEntry {
-  id: string;
-  title: string;
-  category: 'high-stakes' | 'vulnerable' | 'humorous';
-  when: string;
-  where: string;
-  who: string;
-  what: string;
-  spark: string;
-  point: string;
-  link: string;
-  createdAt: number;
-}
+export type { StoryEntry };
 
 const STORAGE_KEY = 'five_minute_mirror_story_bank_v1';
 
@@ -28,7 +17,8 @@ export function StoryBankPanel() {
     if (typeof window === 'undefined') return [];
     try {
       const raw = window.localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : [];
+      // Persisted data is untrusted: malformed entries must not crash render.
+      return raw ? sanitizeStoryEntries(JSON.parse(raw)) : [];
     } catch {
       return [];
     }
@@ -43,12 +33,16 @@ export function StoryBankPanel() {
   const [spark, setSpark] = useState('');
   const [point, setPoint] = useState('');
   const [link, setLink] = useState('');
+  const [saveError, setSaveError] = useState('');
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stories));
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(sanitizeStoryEntries(stories)));
+      setSaveError('');
     } catch {
-      // Ignore quota errors
+      // Never claim a story is banked when the browser refused to store it.
+      setSaveError('This browser could not save your story bank (storage may be full or blocked). New stories will not survive a refresh until space is freed.');
     }
   }, [stories]);
 
@@ -96,18 +90,21 @@ export function StoryBankPanel() {
         <span className="text-xs font-mono text-zinc-500">{stories.length} banked</span>
       </div>
 
+      {saveError && (
+        <p role="alert" className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-200">{saveError}</p>
+      )}
       <form onSubmit={handleAdd} className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-       <div><label className="text-[11px] font-medium text-zinc-400 mb-1 block">Working Title *</label>
+       <div><label htmlFor="story-title" className="text-[11px] font-medium text-zinc-400 mb-1 block">Working Title *</label>
          <input
           type="text"
-          value={title}
+          id="story-title" maxLength={300} value={title}
           onChange={(e) => setTitle(e.target.value)}
           placeholder="Working title (e.g., The Night Before Orlando)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
-        /></div><div><label className="text-[11px] font-medium text-zinc-400 mb-1 block">Category</label>
+        /></div><div><label htmlFor="story-category" className="text-[11px] font-medium text-zinc-400 mb-1 block">Category</label>
           
         <select
-          value={category}
+          id="story-category" value={category}
           onChange={(e) => setCategory(e.target.value as StoryEntry['category'])}
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 focus:border-yellow-400 focus:outline-none"
         >
@@ -118,53 +115,53 @@ export function StoryBankPanel() {
 
         <input
           type="text"
-          value={when}
+          id="story-when" aria-label="When" maxLength={300} value={when}
           onChange={(e) => setWhen(e.target.value)}
           placeholder="When (e.g., 30 mins before the pitch)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
         />
         <input
           type="text"
-          value={where}
+          id="story-where" aria-label="Where" maxLength={300} value={where}
           onChange={(e) => setWhere(e.target.value)}
           placeholder="Where (e.g., Backstage hallway)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
         />
         <input
           type="text"
-          value={who}
+          id="story-who" aria-label="Who" maxLength={300} value={who}
           onChange={(e) => setWho(e.target.value)}
           placeholder="Who (specific character & voice)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
         />
         <input
           type="text"
-          value={what}
+          id="story-what" aria-label="What happened" maxLength={1000} value={what}
           onChange={(e) => setWhat(e.target.value)}
           placeholder="What happened (chain of events)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
         />
-       <div className="sm:col-span-2"><label className="text-[11px] font-medium text-zinc-400 mb-1 block">The Spark</label>
+       <div className="sm:col-span-2"><label htmlFor="story-spark" className="text-[11px] font-medium text-zinc-400 mb-1 block">The Spark</label>
          <input
           type="text"
-          value={spark}
+          id="story-spark" maxLength={1000} value={spark}
           onChange={(e) => setSpark(e.target.value)}
           placeholder="The Spark (Peak emotion, action, or insight)"
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
-        /></div><div><label className="text-[11px] font-medium text-zinc-400 mb-1 block">The Point *</label>
+        /></div><div><label htmlFor="story-point" className="text-[11px] font-medium text-zinc-400 mb-1 block">The Point *</label>
           
         <input
           type="text"
-          value={point}
+          id="story-point" maxLength={1000} value={point}
           onChange={(e) => setPoint(e.target.value)}
           placeholder="The Point: The reason I'm telling you this is because..."
           className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
-        /></div><div><label className="text-[11px] font-medium text-zinc-400 mb-1 block">The Link</label>
+        /></div><div><label htmlFor="story-link" className="text-[11px] font-medium text-zinc-400 mb-1 block">The Link</label>
           
         <div className="flex gap-2">
           <input
             type="text"
-            value={link}
+            id="story-link" maxLength={1000} value={link}
             onChange={(e) => setLink(e.target.value)}
             placeholder="The Link (how it applies to the listener)"
             className="flex-1 rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-xs text-zinc-100 placeholder-zinc-400 focus:border-yellow-400 focus:outline-none"
@@ -198,14 +195,21 @@ export function StoryBankPanel() {
                   </span>
                   <h3 className="text-sm font-semibold text-zinc-100">{story.title}</h3>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setStories((prev) => prev.filter((s) => s.id !== story.id))}
-                  className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
-                  aria-label="Delete story"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                {pendingDeleteId === story.id ? (
+                  <span className="flex items-center gap-1 text-[11px]">
+                    <button type="button" onClick={() => { setStories((prev) => prev.filter((s) => s.id !== story.id)); setPendingDeleteId(null); }} className="rounded bg-red-500/15 px-2 py-1 font-medium text-red-300 hover:bg-red-500/25">Delete</button>
+                    <button type="button" onClick={() => setPendingDeleteId(null)} className="rounded px-2 py-1 text-zinc-400 hover:bg-zinc-800">Keep</button>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setPendingDeleteId(story.id)}
+                    className="rounded p-1 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-300"
+                    aria-label={`Delete story ${story.title}`}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                )}
               </div>
               {story.spark && (
                 <p className="text-xs text-zinc-400">

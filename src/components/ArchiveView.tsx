@@ -10,6 +10,9 @@ interface ArchiveViewProps {
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
   onDeleteSession: (id: string) => Promise<void>;
+  onDeleteAllData: () => Promise<void>;
+  /** Bumped after delete-all so cached local state (focus habits) remounts. */
+  dataEpoch: number;
   onStartNewTake: () => void;
   onLoadSample?: () => void;
 }
@@ -27,11 +30,36 @@ export function ArchiveView({
   activeSessionId,
   onSelectSession,
   onDeleteSession,
+  onDeleteAllData,
+  dataEpoch,
   onStartNewTake,
   onLoadSample,
 }: ArchiveViewProps) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<'all' | 'ready' | 'completed'>('all');
+  // Deleting a take also deletes its recording and cannot be undone, so it
+  // always takes a second, explicit click — never a single trash-icon tap.
+  const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
+  const [confirmingDeleteAll, setConfirmingDeleteAll] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [dataStatus, setDataStatus] = useState<string | null>(null);
+  const [dataError, setDataError] = useState<string | null>(null);
+
+  const runDelete = async (action: () => Promise<void>, success: string) => {
+    setDeleting(true);
+    setDataError(null);
+    setDataStatus(null);
+    try {
+      await action();
+      setDataStatus(success);
+    } catch {
+      setDataError('That could not be deleted on this device. Nothing was removed — please try again.');
+    } finally {
+      setDeleting(false);
+      setPendingDeleteId(null);
+      setConfirmingDeleteAll(false);
+    }
+  };
 
   const filtered = sessions.filter((s) => {
     const matchesQuery =
@@ -140,7 +168,7 @@ export function ArchiveView({
         </div>
       )}
 
-      <FocusPlanCard sessions={sessions} />
+      <FocusPlanCard key={dataEpoch} sessions={sessions} />
 
       {/* Filter & Search Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-4">
@@ -266,20 +294,89 @@ export function ArchiveView({
                     <span>Open</span>
                     <ArrowUpRight className="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeleteSession(item.id)}
-                    aria-label={`Delete ${item.title}`}
-                    className="p-2 rounded-lg border border-transparent hover:border-red-500/30 hover:bg-red-500/10 text-[#6B7280] hover:text-red-400 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                  {pendingDeleteId === item.id ? (
+                    <span className="flex items-center gap-1.5" role="group" aria-label={`Confirm deleting ${item.title}`}>
+                      <span className="text-xs text-red-300 whitespace-nowrap">Delete take + recording?</span>
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => runDelete(() => onDeleteSession(item.id), `Deleted “${item.title}” from this device.`)}
+                        className="px-2.5 py-1.5 rounded-lg bg-red-500/15 border border-red-500/40 text-xs font-medium text-red-300 hover:bg-red-500/25 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Delete
+                      </button>
+                      <button
+                        type="button"
+                        disabled={deleting}
+                        onClick={() => setPendingDeleteId(null)}
+                        className="px-2.5 py-1.5 rounded-lg border border-[#2E3440] text-xs font-medium text-[#9CA3AF] hover:text-[#F5F5F4] transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Keep
+                      </button>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setPendingDeleteId(item.id)}
+                      aria-label={`Delete ${item.title}`}
+                      className="p-2 rounded-lg border border-transparent hover:border-red-500/30 hover:bg-red-500/10 text-[#6B7280] hover:text-red-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
                 </div>
               </div>
             );
           })}
         </div>
       )}
+
+      {/* Local data control: everything lives on this device, so give the
+          user a real way to wipe it without digging through browser settings. */}
+      <section aria-labelledby="local-data-heading" className="rounded-xl border border-[#22262E] bg-[#121417] p-5">
+        <h2 id="local-data-heading" className="text-sm font-semibold text-[#F5F5F4]">Your data on this device</h2>
+        <p className="mt-1 text-sm text-[#9CA3AF] max-w-2xl">
+          Takes, recordings, audiobook reads, your story bank and focus habits are stored only in
+          this browser. Deleting all of it here is permanent and cannot be undone. Anything you
+          already sent for an AI analysis is not affected.
+        </p>
+        {dataStatus && (
+          <p role="status" className="mt-3 text-sm text-emerald-300">{dataStatus}</p>
+        )}
+        {dataError && (
+          <p role="alert" className="mt-3 text-sm text-red-300">{dataError}</p>
+        )}
+        {confirmingDeleteAll ? (
+          <div className="mt-4 flex flex-wrap items-center gap-2" role="group" aria-label="Confirm deleting all local data">
+            <span className="text-sm text-red-300">Permanently delete everything on this device?</span>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => runDelete(onDeleteAllData, 'All VoiceMirror data on this device has been deleted.')}
+              className="px-3.5 py-2 rounded-lg bg-red-500/15 border border-red-500/40 text-xs font-semibold text-red-300 hover:bg-red-500/25 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Yes, delete all
+            </button>
+            <button
+              type="button"
+              disabled={deleting}
+              onClick={() => setConfirmingDeleteAll(false)}
+              className="px-3.5 py-2 rounded-lg border border-[#2E3440] text-xs font-medium text-[#9CA3AF] hover:text-[#F5F5F4] transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Keep my data
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setConfirmingDeleteAll(true)}
+            className="mt-4 flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-red-500/30 text-xs font-medium text-red-300 hover:bg-red-500/10 transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Delete all data on this device</span>
+          </button>
+        )}
+      </section>
     </div>
   );
 }
