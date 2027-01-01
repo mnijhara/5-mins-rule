@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/lib/speechMetrics.test.ts src/lib/localData.test.ts src/lib/apiClient.test.ts src/lib/uploadGuard.test.ts src/lib/playback.test.ts",
+    "test": "tsx --test src/lib/speechMetrics.test.ts src/lib/localData.test.ts src/lib/apiClient.test.ts src/lib/uploadGuard.test.ts src/lib/playback.test.ts src/lib/captions.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
