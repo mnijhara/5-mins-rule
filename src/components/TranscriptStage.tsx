@@ -13,6 +13,7 @@ import { formatClock } from '../lib/format';
 import { computeSpeechMetrics, paceBandLabel } from '../lib/speechMetrics';
 import { postJson, expectFields } from '../lib/apiClient';
 import { clampSeekTime, safePlay } from '../lib/playback';
+import { buildWebVtt } from '../lib/captions';
 import type { MirrorSession, TranscriptAnalysis } from '../types/mirror';
 
 interface TranscriptStageProps {
@@ -249,18 +250,33 @@ export function TranscriptStage({
     window.setTimeout(() => setCopied(false), 2000);
   };
 
-  const handleDownloadReport = () => {
-    if (!analysis) return;
-    const blob = new Blob([buildMarkdownReport()], { type: 'text/markdown;charset=utf-8' });
+  const downloadTextFile = (content: string, extension: string, mimeType: string) => {
+    const blob = new Blob([content], { type: mimeType });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     const safeName = session.title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'mirror-report';
     a.href = url;
-    a.download = `${safeName}.md`;
+    a.download = `${safeName}.${extension}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
+  };
+
+  const handleDownloadReport = () => {
+    if (!analysis) return;
+    downloadTextFile(buildMarkdownReport(), 'md', 'text/markdown;charset=utf-8');
+  };
+
+  // Standard WebVTT sidecar from the synced segments, built on-device, so a
+  // shared clip keeps its captions. Null (button hidden) when no segment
+  // has usable timing/text.
+  const captionsVtt = analysis
+    ? buildWebVtt(analysis.segments, { durationSeconds: session.durationSeconds })
+    : null;
+  const handleDownloadCaptions = () => {
+    if (!captionsVtt) return;
+    downloadTextFile(captionsVtt, 'vtt', 'text/vtt;charset=utf-8');
   };
 
   return (
@@ -299,6 +315,17 @@ export function TranscriptStage({
                 <Download className="w-3.5 h-3.5" />
                 <span>Download .md</span>
               </button>
+              {captionsVtt && (
+                <button
+                  type="button"
+                  onClick={handleDownloadCaptions}
+                  title="WebVTT captions for this take, built on this device from the transcript"
+                  className="flex items-center gap-2 px-4 py-2.5 rounded-lg border border-[#2E3440] bg-[#171A21] hover:bg-[#1F242E] text-xs font-medium text-[#F5F5F4] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>Captions .vtt</span>
+                </button>
+              )}
             </>
           )}
 
