@@ -207,6 +207,78 @@ export function TranscriptStage({
                 : '') +
               (checkedMetrics.segmentPaceRange
                 ? ` | Segment pace: ${checkedMetrics.segmentPaceRange.minWpm}–${checkedMetrics.segmentPaceRange.maxWpm} WPM (fastest from ${formatClock(checkedMetrics.segmentPaceRange.fastestStartSeconds)})`
+                : '') +
+              (checkedMetrics.pauseAnalysis
+                ? ` | Pauses over 2s: ${checkedMetrics.pauseAnalysis.longPauseCount}` +
+                  (checkedMetrics.pauseAnalysis.longPauseCount > 0
+                    ? ` (longest ${checkedMetrics.pauseAnalysis.longestPauseSeconds}s at ${formatClock(checkedMetrics.pauseAnalysis.longestPauseStartSeconds)})`
+                    : '')
+                : '') +
+              (checkedMetrics.sentenceAnalysis
+                ? ` | Sentences: avg ${checkedMetrics.sentenceAnalysis.averageWordsPerSentence} words, longest ${checkedMetrics.sentenceAnalysis.longestSentenceWords}, ${checkedMetrics.sentenceAnalysis.longSentenceCount} over 30 words`
+                : '') +
+              (checkedMetrics.repeatAnalysis
+                ? ` | Repeated words: ${checkedMetrics.repeatAnalysis.repeatCount} (${checkedMetrics.repeatAnalysis.repeatsPer100Words} per 100 words${checkedMetrics.repeatAnalysis.topRepeatedWord ? `, most often "${checkedMetrics.repeatAnalysis.topRepeatedWord}"` : ''})`
+                : '') +
+              (checkedMetrics.hedgeAnalysis
+                ? ` | Hedges: ${checkedMetrics.hedgeAnalysis.hedgeCount} (${checkedMetrics.hedgeAnalysis.hedgesPer100Words} per 100 words${checkedMetrics.hedgeAnalysis.topHedge ? `, most often "${checkedMetrics.hedgeAnalysis.topHedge}"` : ''})`
+                : '') +
+              (checkedMetrics.disfluencyAnalysis
+                ? ` | Fillers + repeats: ${checkedMetrics.disfluencyAnalysis.totalCount} (${checkedMetrics.disfluencyAnalysis.per100Words} per 100 words; ${checkedMetrics.disfluencyAnalysis.fillerCount} fillers, ${checkedMetrics.disfluencyAnalysis.repeatCount} repeats)`
+                : '') +
+              (checkedMetrics.sentenceOpenerAnalysis?.isMonotonous
+                ? ` | Sentence opener "${checkedMetrics.sentenceOpenerAnalysis.topOpener}" starts ${checkedMetrics.sentenceOpenerAnalysis.topOpenerCount} of ${checkedMetrics.sentenceOpenerAnalysis.sentenceCount} sentences (${checkedMetrics.sentenceOpenerAnalysis.topOpenerSharePercent}%)`
+                : '') +
+              (checkedMetrics.talkTimeAnalysis
+                ? ` | Speaking covers ${checkedMetrics.talkTimeAnalysis.coveragePercent}% of the recording` +
+                  (checkedMetrics.talkTimeAnalysis.netWordsPerMinute !== null
+                    ? ` (net ${checkedMetrics.talkTimeAnalysis.netWordsPerMinute} WPM while speaking)`
+                    : '')
+                : '') +
+              (checkedMetrics.vocabularyVarietyAnalysis
+                ? ` | Vocabulary variety: about ${checkedMetrics.vocabularyVarietyAnalysis.averageUniqueWords} distinct words in a typical ${checkedMetrics.vocabularyVarietyAnalysis.windowWords}-word stretch (${checkedMetrics.vocabularyVarietyAnalysis.varietyPercent}%)`
+                : '') +
+              (checkedMetrics.audienceFocusAnalysis
+                ? ` | Pronouns: you/your ×${checkedMetrics.audienceFocusAnalysis.audienceCount}, we/us ×${checkedMetrics.audienceFocusAnalysis.inclusiveCount}, I/my ×${checkedMetrics.audienceFocusAnalysis.speakerCount} (${checkedMetrics.audienceFocusAnalysis.audienceSharePercent}% you-forms)`
+                : '') +
+              (checkedMetrics.signpostAnalysis
+                ? ` | Signposts: ${checkedMetrics.signpostAnalysis.totalCount} across ${checkedMetrics.signpostAnalysis.kindsPresent} of 6 kinds (sequence ${checkedMetrics.signpostAnalysis.sequenceCount}, contrast ${checkedMetrics.signpostAnalysis.contrastCount}, addition ${checkedMetrics.signpostAnalysis.additionCount}, example ${checkedMetrics.signpostAnalysis.exampleCount}, result ${checkedMetrics.signpostAnalysis.resultCount}, conclusion ${checkedMetrics.signpostAnalysis.conclusionCount})`
+                : '') +
+              (checkedMetrics.questionAnalysis
+                ? ` | Questions: ${checkedMetrics.questionAnalysis.questionCount} of ${checkedMetrics.questionAnalysis.sentenceCount} sentences (${checkedMetrics.questionAnalysis.questionSharePercent}%, ${checkedMetrics.questionAnalysis.questionsPer100Words} per 100 words${checkedMetrics.questionAnalysis.opensWithQuestion ? ', opens with a question' : ''})`
+                : '') +
+              (checkedMetrics.numericDetailAnalysis
+                ? ` | Numeric specifics: ${checkedMetrics.numericDetailAnalysis.numericCount} (${checkedMetrics.numericDetailAnalysis.digitCount} in digits, ${checkedMetrics.numericDetailAnalysis.spelledCount} spelled out, ${checkedMetrics.numericDetailAnalysis.numbersPer100Words} per 100 words)`
+                : '') +
+              (checkedMetrics.absoluteAnalysis
+                ? ` | Absolutes: ${checkedMetrics.absoluteAnalysis.absoluteCount} (${checkedMetrics.absoluteAnalysis.absolutesPer100Words} per 100 words${checkedMetrics.absoluteAnalysis.terms.length ? `; ${checkedMetrics.absoluteAnalysis.terms.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.passiveVoiceAnalysis
+                ? ` | Likely passive constructions: ${checkedMetrics.passiveVoiceAnalysis.passiveCount} (${checkedMetrics.passiveVoiceAnalysis.passivesPer100Words} per 100 words${checkedMetrics.passiveVoiceAnalysis.examples.length ? `; ${checkedMetrics.passiveVoiceAnalysis.examples.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.sentenceRhythmAnalysis
+                ? ` | Sentence rhythm: ${checkedMetrics.sentenceRhythmAnalysis.shortSentenceCount} of ${checkedMetrics.sentenceRhythmAnalysis.sentenceCount} sentences short (8 words or fewer, ${checkedMetrics.sentenceRhythmAnalysis.shortSentenceSharePercent}%), length spread ${checkedMetrics.sentenceRhythmAnalysis.lengthStdDevWords} words, shortest ${checkedMetrics.sentenceRhythmAnalysis.shortestSentenceWords} words`
+                : '') +
+              (checkedMetrics.acronymAnalysis
+                ? ` | Acronyms: ${checkedMetrics.acronymAnalysis.acronymCount} (${checkedMetrics.acronymAnalysis.distinctCount} distinct, ${checkedMetrics.acronymAnalysis.acronymsPer100Words} per 100 words${checkedMetrics.acronymAnalysis.undefinedTerms.length ? `; first used without a parenthetical expansion in the transcript: ${checkedMetrics.acronymAnalysis.undefinedTerms.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.longWordAnalysis
+                ? ` | Long words (9+ letters): ${checkedMetrics.longWordAnalysis.longWordCount} of ${checkedMetrics.longWordAnalysis.alphabeticWordCount} words (${checkedMetrics.longWordAnalysis.longWordSharePercent}%, average ${checkedMetrics.longWordAnalysis.averageLettersPerWord} letters per word${checkedMetrics.longWordAnalysis.terms.length ? `; ${checkedMetrics.longWordAnalysis.terms.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.nominalizationAnalysis
+                ? ` | Likely nominalizations: ${checkedMetrics.nominalizationAnalysis.nominalizationCount} (${checkedMetrics.nominalizationAnalysis.nominalizationsPer100Words} per 100 words${checkedMetrics.nominalizationAnalysis.terms.length ? `; ${checkedMetrics.nominalizationAnalysis.terms.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.wordyPhraseAnalysis
+                ? ` | Wordy phrases: ${checkedMetrics.wordyPhraseAnalysis.wordyPhraseCount} (${checkedMetrics.wordyPhraseAnalysis.wordyPhrasesPer100Words} per 100 words${checkedMetrics.wordyPhraseAnalysis.phrases.length ? `; ${checkedMetrics.wordyPhraseAnalysis.phrases.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.clicheAnalysis
+                ? ` | Known clichés: ${checkedMetrics.clicheAnalysis.clicheCount} (${checkedMetrics.clicheAnalysis.clichesPer100Words} per 100 words${checkedMetrics.clicheAnalysis.phrases.length ? `; ${checkedMetrics.clicheAnalysis.phrases.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.intensifierAnalysis
+                ? ` | Intensifiers: ${checkedMetrics.intensifierAnalysis.intensifierCount} (${checkedMetrics.intensifierAnalysis.intensifiersPer100Words} per 100 words${checkedMetrics.intensifierAnalysis.terms.length ? `; ${checkedMetrics.intensifierAnalysis.terms.join(', ')}` : ''})`
+                : '') +
+              (checkedMetrics.existentialThereAnalysis
+                ? ` | Existential "there": ${checkedMetrics.existentialThereAnalysis.existentialCount} (${checkedMetrics.existentialThereAnalysis.existentialsPer100Words} per 100 words${checkedMetrics.existentialThereAnalysis.phrases.length ? `; ${checkedMetrics.existentialThereAnalysis.phrases.join(', ')}` : ''})`
                 : ''),
           ]
         : []),
@@ -452,8 +524,354 @@ export function TranscriptStage({
                   {formatClock(checkedMetrics.segmentPaceRange.fastestStartSeconds)}
                 </>
               )}
+              {checkedMetrics.pauseAnalysis && (
+                <>
+                  {' '}· pauses over 2s:{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.pauseAnalysis.longPauseCount}
+                  </span>
+                  {checkedMetrics.pauseAnalysis.longPauseCount > 0 && (
+                    <>
+                      {' '}(longest{' '}
+                      {checkedMetrics.pauseAnalysis.longestPauseSeconds}s at{' '}
+                      {videoUrl || audioUrl ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            seekTo(
+                              checkedMetrics.pauseAnalysis!.longestPauseStartSeconds
+                            )
+                          }
+                          className="text-[#E5E7EB] underline decoration-dotted underline-offset-2 hover:text-white cursor-pointer"
+                          aria-label={`Play from the longest pause at ${formatClock(checkedMetrics.pauseAnalysis.longestPauseStartSeconds)}`}
+                        >
+                          {formatClock(
+                            checkedMetrics.pauseAnalysis.longestPauseStartSeconds
+                          )}
+                        </button>
+                      ) : (
+                        formatClock(
+                          checkedMetrics.pauseAnalysis.longestPauseStartSeconds
+                        )
+                      )}
+                      )
+                    </>
+                  )}
+                </>
+              )}
+              {checkedMetrics.sentenceAnalysis && (
+                <>
+                  {' '}· sentences avg{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.sentenceAnalysis.averageWordsPerSentence}{' '}
+                    words
+                  </span>{' '}
+                  (longest{' '}
+                  {checkedMetrics.sentenceAnalysis.longestSentenceWords},{' '}
+                  {checkedMetrics.sentenceAnalysis.longSentenceCount} over 30
+                  words)
+                </>
+              )}
+              {checkedMetrics.repeatAnalysis && (
+                <>
+                  {' '}· repeated words{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.repeatAnalysis.repeatCount}
+                  </span>{' '}
+                  ({checkedMetrics.repeatAnalysis.repeatsPer100Words} per 100
+                  words
+                  {checkedMetrics.repeatAnalysis.topRepeatedWord &&
+                    `, most often "${checkedMetrics.repeatAnalysis.topRepeatedWord}"`}
+                  )
+                </>
+              )}
+              {checkedMetrics.hedgeAnalysis && (
+                <>
+                  {' '}· hedges{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.hedgeAnalysis.hedgeCount}
+                  </span>{' '}
+                  ({checkedMetrics.hedgeAnalysis.hedgesPer100Words} per 100
+                  words
+                  {checkedMetrics.hedgeAnalysis.topHedge &&
+                    `, most often "${checkedMetrics.hedgeAnalysis.topHedge}"`}
+                  )
+                </>
+              )}
+              {checkedMetrics.disfluencyAnalysis && (
+                <>
+                  {' '}· fillers + repeats{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.disfluencyAnalysis.per100Words} per 100
+                    words
+                  </span>{' '}
+                  ({checkedMetrics.disfluencyAnalysis.fillerCount} fillers,{' '}
+                  {checkedMetrics.disfluencyAnalysis.repeatCount} repeats;
+                  fluent conversation averages about 4)
+                </>
+              )}
+              {checkedMetrics.sentenceOpenerAnalysis?.isMonotonous && (
+                <>
+                  {' '}·{' '}
+                  <span className="text-[#E5E7EB]">
+                    "{checkedMetrics.sentenceOpenerAnalysis.topOpener}"
+                  </span>{' '}
+                  opens {checkedMetrics.sentenceOpenerAnalysis.topOpenerCount}{' '}
+                  of {checkedMetrics.sentenceOpenerAnalysis.sentenceCount}{' '}
+                  sentences (
+                  {checkedMetrics.sentenceOpenerAnalysis.topOpenerSharePercent}
+                  %)
+                </>
+              )}
+              {checkedMetrics.talkTimeAnalysis &&
+                checkedMetrics.talkTimeAnalysis.coveragePercent < 90 && (
+                  <>
+                    {' '}· speaking covers{' '}
+                    <span className="text-[#E5E7EB]">
+                      {checkedMetrics.talkTimeAnalysis.coveragePercent}%
+                    </span>{' '}
+                    of the recording
+                    {checkedMetrics.talkTimeAnalysis.netWordsPerMinute !==
+                      null &&
+                      ` (net ${checkedMetrics.talkTimeAnalysis.netWordsPerMinute} WPM while speaking — check the silence was deliberate, not lost place)`}
+                  </>
+                )}
+              {checkedMetrics.vocabularyVarietyAnalysis && (
+                <>
+                  {' '}· vocabulary variety{' '}
+                  <span className="text-[#E5E7EB]">
+                    about{' '}
+                    {
+                      checkedMetrics.vocabularyVarietyAnalysis
+                        .averageUniqueWords
+                    }{' '}
+                    distinct words
+                  </span>{' '}
+                  in a typical{' '}
+                  {checkedMetrics.vocabularyVarietyAnalysis.windowWords}-word
+                  stretch (
+                  {checkedMetrics.vocabularyVarietyAnalysis.varietyPercent}%)
+                </>
+              )}
+              {checkedMetrics.audienceFocusAnalysis && (
+                <>
+                  {' '}· pronouns{' '}
+                  <span className="text-[#E5E7EB]">
+                    you/your ×
+                    {checkedMetrics.audienceFocusAnalysis.audienceCount},
+                    we/us ×
+                    {checkedMetrics.audienceFocusAnalysis.inclusiveCount},
+                    I/my ×{checkedMetrics.audienceFocusAnalysis.speakerCount}
+                  </span>{' '}
+                  ({checkedMetrics.audienceFocusAnalysis.audienceSharePercent}
+                  % you-forms — a personal story is rightly I-heavy; a pitch
+                  usually speaks to you and we)
+                </>
+              )}
+              {checkedMetrics.signpostAnalysis && (
+                <>
+                  {' '}· signposts{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.signpostAnalysis.totalCount} across{' '}
+                    {checkedMetrics.signpostAnalysis.kindsPresent} of 6 kinds
+                  </span>{' '}
+                  (sequence {checkedMetrics.signpostAnalysis.sequenceCount},
+                  contrast {checkedMetrics.signpostAnalysis.contrastCount},
+                  example {checkedMetrics.signpostAnalysis.exampleCount},
+                  conclusion{' '}
+                  {checkedMetrics.signpostAnalysis.conclusionCount} — one at
+                  each turn helps listeners follow; a story may need few)
+                </>
+              )}
+              {checkedMetrics.numericDetailAnalysis && (
+                <>
+                  {' '}· numeric specifics{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.numericDetailAnalysis.numericCount}
+                  </span>{' '}
+                  ({checkedMetrics.numericDetailAnalysis.numbersPer100Words}{' '}
+                  per 100 words — a specific number can make a point
+                  credible and memorable; too many can overwhelm, and a
+                  story may need few)
+                </>
+              )}
+              {checkedMetrics.absoluteAnalysis && (
+                <>
+                  {' '}· absolutes{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.absoluteAnalysis.absoluteCount}
+                  </span>{' '}
+                  ({checkedMetrics.absoluteAnalysis.absolutesPer100Words}{' '}
+                  per 100 words
+                  {checkedMetrics.absoluteAnalysis.terms.length
+                    ? ` — ${checkedMetrics.absoluteAnalysis.terms.join(', ')}`
+                    : ''}
+                  ; check each claims no more than your evidence supports,
+                  since one exception can pull focus from the point)
+                </>
+              )}
+              {checkedMetrics.passiveVoiceAnalysis && (
+                <>
+                  {' '}· likely passive constructions{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.passiveVoiceAnalysis.passiveCount}
+                  </span>{' '}
+                  ({checkedMetrics.passiveVoiceAnalysis.passivesPer100Words}{' '}
+                  per 100 words
+                  {checkedMetrics.passiveVoiceAnalysis.examples.length
+                    ? ` — ${checkedMetrics.passiveVoiceAnalysis.examples.join(', ')}`
+                    : ''}
+                  ; check listeners can tell who is doing the action, unless
+                  the actor is unknown or beside the point)
+                </>
+              )}
+              {checkedMetrics.sentenceRhythmAnalysis && (
+                <>
+                  {' '}· sentence rhythm{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.sentenceRhythmAnalysis.shortSentenceCount}{' '}
+                    of {checkedMetrics.sentenceRhythmAnalysis.sentenceCount}{' '}
+                    sentences short
+                  </span>{' '}
+                  (8 words or fewer,{' '}
+                  {checkedMetrics.sentenceRhythmAnalysis
+                    .shortSentenceSharePercent}
+                  %, length spread{' '}
+                  {checkedMetrics.sentenceRhythmAnalysis.lengthStdDevWords}{' '}
+                  words; check the mix of short and longer sentences gives
+                  key lines room to land)
+                </>
+              )}
+              {checkedMetrics.acronymAnalysis && (
+                <>
+                  {' '}· acronyms{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.acronymAnalysis.acronymCount}
+                  </span>{' '}
+                  ({checkedMetrics.acronymAnalysis.distinctCount} distinct,{' '}
+                  {checkedMetrics.acronymAnalysis.acronymsPer100Words} per
+                  100 words
+                  {checkedMetrics.acronymAnalysis.undefinedTerms.length
+                    ? ` — first used without a parenthetical expansion in the transcript: ${checkedMetrics.acronymAnalysis.undefinedTerms.join(', ')}; check each was spelled out or already familiar to listeners`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.longWordAnalysis && (
+                <>
+                  {' '}· long words (9+ letters){' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.longWordAnalysis.longWordCount}
+                  </span>{' '}
+                  of {checkedMetrics.longWordAnalysis.alphabeticWordCount}{' '}
+                  words ({checkedMetrics.longWordAnalysis.longWordSharePercent}
+                  %, average{' '}
+                  {checkedMetrics.longWordAnalysis.averageLettersPerWord}{' '}
+                  letters per word
+                  {checkedMetrics.longWordAnalysis.terms.length
+                    ? ` — ${checkedMetrics.longWordAnalysis.terms.join(', ')}; check each is familiar to listeners or has a plainer everyday alternative`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.nominalizationAnalysis && (
+                <>
+                  {' '}· likely nominalizations{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.nominalizationAnalysis.nominalizationCount}
+                  </span>{' '}
+                  (
+                  {
+                    checkedMetrics.nominalizationAnalysis
+                      .nominalizationsPer100Words
+                  }{' '}
+                  per 100 words
+                  {checkedMetrics.nominalizationAnalysis.terms.length
+                    ? ` — ${checkedMetrics.nominalizationAnalysis.terms.join(', ')}; check each could not be a plain verb naming who did what, unless it is an established concept`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.wordyPhraseAnalysis && (
+                <>
+                  {' '}· wordy phrases{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.wordyPhraseAnalysis.wordyPhraseCount}
+                  </span>{' '}
+                  ({checkedMetrics.wordyPhraseAnalysis.wordyPhrasesPer100Words}{' '}
+                  per 100 words
+                  {checkedMetrics.wordyPhraseAnalysis.phrases.length
+                    ? ` — ${checkedMetrics.wordyPhraseAnalysis.phrases.join(', ')}; check each could not say the same in the shorter form, unless the longer form is deliberate rhythm or emphasis`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.clicheAnalysis && (
+                <>
+                  {' '}· known clichés{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.clicheAnalysis.clicheCount}
+                  </span>{' '}
+                  ({checkedMetrics.clicheAnalysis.clichesPer100Words} per 100
+                  words
+                  {checkedMetrics.clicheAnalysis.phrases.length
+                    ? ` — ${checkedMetrics.clicheAnalysis.phrases.join(', ')}; check each could not name the specific thing you mean in plain words, unless the familiar phrase is deliberate`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.intensifierAnalysis && (
+                <>
+                  {' '}· intensifiers{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.intensifierAnalysis.intensifierCount}
+                  </span>{' '}
+                  ({checkedMetrics.intensifierAnalysis.intensifiersPer100Words}{' '}
+                  per 100 words
+                  {checkedMetrics.intensifierAnalysis.terms.length
+                    ? ` — ${checkedMetrics.intensifierAnalysis.terms.join(', ')}; check each adds emphasis a stronger word, or the plain word alone, would not — unless the emphasis is deliberate`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.existentialThereAnalysis && (
+                <>
+                  {' '}· existential “there”{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.existentialThereAnalysis.existentialCount}
+                  </span>{' '}
+                  ({checkedMetrics.existentialThereAnalysis.existentialsPer100Words}{' '}
+                  per 100 words
+                  {checkedMetrics.existentialThereAnalysis.phrases.length
+                    ? ` — ${checkedMetrics.existentialThereAnalysis.phrases.join(', ')}; check each could not lead with the real subject and an action verb instead — unless announcing that something exists is the point`
+                    : ''}
+                  )
+                </>
+              )}
+              {checkedMetrics.questionAnalysis && (
+                <>
+                  {' '}· questions{' '}
+                  <span className="text-[#E5E7EB]">
+                    {checkedMetrics.questionAnalysis.questionCount} of{' '}
+                    {checkedMetrics.questionAnalysis.sentenceCount} sentences
+                  </span>{' '}
+                  ({checkedMetrics.questionAnalysis.questionSharePercent}%
+                  {checkedMetrics.questionAnalysis.opensWithQuestion
+                    ? ', opening with one'
+                    : ''}{' '}
+                  — a well-timed question invites listeners to think along;
+                  none can be right for a story or report)
+                </>
+              )}
               . Filler density is the number to shrink take over take — aim to
-              replace each crutch with a silent pause.
+              replace each crutch with a silent pause, check each long pause
+              was deliberate emphasis, not losing your place, and split any
+              sentence over 30 words so each thought lands on its own, and
+              pause instead of restarting on a repeated word. Keep one
+              honest hedge where you are genuinely unsure, and cut the rest
+              so points you believe land plainly. If one word opens sentence
+              after sentence, vary the opener or start on the subject itself
+              — unless the repetition is deliberate emphasis.
             </p>
           )}
 
